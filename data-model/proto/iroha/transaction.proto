@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package iroha;
+
+message TransactionPayload {
+    uint64 created_at_ms = 2; // unix timestamp in milliseconds
+    uint64 amount = 3; // non-negative amount 
+    bytes sender = 4; // 32-bytes public key (ed25519)
+    bytes recipient = 5; // 32-bytes public key (ed25519)
+}
+
+message SignedTransaction {
+    bytes payload = 1; // serialized TransactionPayload. There is no guarantee that transaction after encode + decode will be equal to the original payload so we store bytes 
+    bytes hash = 2;
+    bytes signature = 3; 
+}

@@ -1,11 +1,21 @@
 use blake2::{Blake2b, Digest, digest::consts::U32};
-use ed25519_dalek::SigningKey;
-use getrandom::{SysRng, rand_core::UnwrapErr};
+
+mod key_pair;
+
+pub use key_pair::KeyPair;
 
 pub const HASH_LENGTH: usize = 32;
 
-pub fn generate_new_signing_key() -> SigningKey {
-    SigningKey::generate(&mut UnwrapErr(SysRng::default()))
+pub fn verify_signature(
+    ed25519_public_key: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+) -> bool {
+    let Ok(verifying_key) = ed25519_dalek::VerifyingKey::from_bytes(ed25519_public_key) else {
+        return false;
+    };
+    let signature = ed25519_dalek::Signature::from_bytes(signature);
+    verifying_key.verify_strict(message, &signature).is_ok()
 }
 
 pub fn hash(bytes: &[u8]) -> [u8; HASH_LENGTH] {
@@ -14,41 +24,71 @@ pub fn hash(bytes: &[u8]) -> [u8; HASH_LENGTH] {
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::Signer;
-
     use super::*;
 
     #[test]
     fn verify_with_changed_data() {
-        let original_payload = [0u8; 32];
-        let signing_key = generate_new_signing_key();
-        let signature = signing_key.sign(&original_payload);
-        let verifying_key = signing_key.verifying_key();
-        let mut changed_payload = original_payload;
-        changed_payload[1] = 1;
-        let verify_result = verifying_key.verify_strict(&changed_payload, &signature);
-        assert!(verify_result.is_err());
+        let key_pair = KeyPair::generate();
+
+        let original_message = [0u8; 32];
+        let signature = key_pair.sign(&original_message);
+        let mut modified_message = original_message;
+        modified_message[1] = 1;
+
+        let accepted = verify_signature(&key_pair.public_key(), &modified_message, &signature);
+        assert!(!accepted);
     }
 
     #[test]
     fn verify_with_correct_key() {
-        let zero_bytes = [0u8; 32];
-        let signing_key = generate_new_signing_key();
-        let signature = signing_key.sign(&zero_bytes);
-        let verifying_key = signing_key.verifying_key();
-        let verify_result = verifying_key.verify_strict(&zero_bytes, &signature);
-        assert!(verify_result.is_ok());
+        let key_pair = KeyPair::generate();
+
+        let message = [0u8; 32];
+        let signature = key_pair.sign(&message);
+
+        let accepted = verify_signature(&key_pair.public_key(), &message, &signature);
+        assert!(accepted)
     }
 
     #[test]
     fn verify_with_incorrect_key() {
-        let zero_bytes = [0u8; 32];
-        let signing_key = generate_new_signing_key();
-        let signature = signing_key.sign(&zero_bytes);
-        let incorrect_key = generate_new_signing_key();
-        let verifying_key = incorrect_key.verifying_key();
-        let verify_result = verifying_key.verify_strict(&zero_bytes, &signature);
-        assert!(verify_result.is_err());
+        let original_key_pair = KeyPair::generate();
+        let other_key_pair = KeyPair::generate();
+
+        let message = [0u8; 32];
+        let original_key_pair_signature = original_key_pair.sign(&message);
+
+        let accepted = verify_signature(
+            &other_key_pair.public_key(),
+            &message,
+            &original_key_pair_signature,
+        );
+        assert!(!accepted);
+    }
+
+    #[test]
+    fn verify_with_invalid_public_key() {
+        let key_pair = KeyPair::generate();
+
+        let message = [0u8; 32];
+        let signature = key_pair.sign(&message);
+        let invalid_public_key = [0u8; 32];
+
+        let accepted = verify_signature(&invalid_public_key, &message, &signature);
+        assert!(!accepted);
+    }
+
+    #[test]
+    fn verify_with_invalid_signature() {
+        let key_pair = KeyPair::generate();
+
+        let message = [0u8; 32];
+        let original_signature = key_pair.sign(&message);
+        let mut flipped_signature = original_signature;
+        flipped_signature[0] ^= 1; // flip lowest bit 
+
+        let accepted = verify_signature(&key_pair.public_key(), &message, &flipped_signature);
+        assert!(!accepted);
     }
 
     #[test]
