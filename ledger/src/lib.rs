@@ -14,9 +14,17 @@ pub fn validate_transaction(signed_transaction: &SignedTransaction) -> bool {
         return false;
     };
 
+    if transaction_payload.amount == 0 {
+        return false;
+    }
+
     let Ok(sender) = <[u8; 32]>::try_from(transaction_payload.sender.as_slice()) else {
         return false;
     };
+
+    if sender.to_vec() == transaction_payload.recipient {
+        return false;
+    }
 
     if transaction_payload.recipient.len() != 32 {
         return false;
@@ -237,5 +245,27 @@ mod tests {
         let transaction = sign_payload(&another_key, &valid_payload(&sender_key));
 
         assert!(!validate_transaction(&transaction));
+    }
+
+    #[test]
+    fn amount_is_zero() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            amount: 0,
+            ..valid_payload(&sender_key)
+        };
+
+        assert!(!validate_transaction(&sign_payload(&sender_key, &payload)));
+    }
+
+    #[test]
+    fn sender_is_recipient() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            recipient: sender_key.public_key().to_vec(),
+            ..valid_payload(&sender_key)
+        };
+
+        assert!(!validate_transaction(&sign_payload(&sender_key, &payload)));
     }
 }
