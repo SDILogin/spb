@@ -31,10 +31,6 @@ pub(crate) fn parse_transaction(
     let recipient = <[u8; 32]>::try_from(payload.recipient.as_slice())
         .map_err(|_| ValidationError::InvalidRecipient)?;
 
-    if sender == recipient {
-        return Err(ValidationError::SenderIsRecipient);
-    }
-
     let signature = <[u8; 64]>::try_from(signed_transaction.signature.as_slice())
         .map_err(|_| ValidationError::InvalidSignature)?;
 
@@ -327,7 +323,12 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&sign_payload(&sender_key, &payload)),
-            Err(ValidationError::SenderIsRecipient)
+            Ok(ParsedTransaction {
+                sender: sender_key.public_key(),
+                recipient: sender_key.public_key(),
+                amount: payload.amount,
+                nonce: payload.nonce,
+            })
         );
     }
 }
