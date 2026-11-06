@@ -32,13 +32,13 @@ struct AccountState {
 #[derive(Default)]
 pub struct Ledger {
     account_id_to_account: HashMap<[u8; 32], AccountState>,
-    minters_pub_keys: HashSet<[u8; 32]>,
+    admins_pub_keys: HashSet<[u8; 32]>,
 }
 
 impl Ledger {
-    pub fn with_genesis(minters_pub_keys: HashSet<[u8; 32]>) -> Ledger {
+    pub fn with_genesis(admins_pub_keys: HashSet<[u8; 32]>) -> Ledger {
         Ledger {
-            minters_pub_keys,
+            admins_pub_keys,
             ..Ledger::default()
         }
     }
@@ -53,7 +53,7 @@ impl Ledger {
         let mut account_id_to_account = self.account_id_to_account.clone();
         for transaction in block.transactions {
             account_id_to_account =
-                apply_transaction(&account_id_to_account, &self.minters_pub_keys, &transaction)?;
+                apply_transaction(&account_id_to_account, &self.admins_pub_keys, &transaction)?;
         }
 
         self.account_id_to_account = account_id_to_account;
@@ -63,12 +63,12 @@ impl Ledger {
 
 fn apply_transaction(
     account_id_to_account: &HashMap<[u8; 32], AccountState>,
-    minters_pub_keys: &HashSet<[u8; 32]>,
+    admins_pub_keys: &HashSet<[u8; 32]>,
     signed_transaction: &SignedTransaction,
 ) -> Result<HashMap<[u8; 32], AccountState>, ValidationError> {
     let transaction = parse_transaction(signed_transaction)?;
     let is_mint = transaction.sender == transaction.recipient;
-    if is_mint && !minters_pub_keys.contains(&transaction.sender) {
+    if is_mint && !admins_pub_keys.contains(&transaction.sender) {
         return Err(ValidationError::SenderIsRecipient);
     }
 
