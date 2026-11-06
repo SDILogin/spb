@@ -3,7 +3,10 @@ fn main() {
 
     prost_build::Config::new()
         .protoc_executable(protoc)
-        .compile_protos(&["proto/iroha/transaction.proto"], &["proto"])
+        .compile_protos(
+            &["proto/iroha/transaction.proto", "proto/iroha/block.proto"],
+            &["proto"],
+        )
         .unwrap();
 
     println!("cargo:rerun-if-changed=proto/iroha/transaction.proto");

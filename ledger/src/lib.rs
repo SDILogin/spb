@@ -5,7 +5,7 @@ mod test_support;
 
 use std::collections::{HashMap, HashSet};
 
-use data_model::iroha::SignedTransaction;
+use data_model::iroha::{Block, SignedTransaction};
 
 use transaction::parse_transaction;
 
@@ -23,7 +23,7 @@ pub enum ValidationError {
     BalanceOverflow,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct AccountState {
     balance: u64,
     nonce: u64,
@@ -49,54 +49,73 @@ impl Ledger {
             .map_or(0, |state| state.balance)
     }
 
-    pub fn apply_transaction(
-        &mut self,
-        signed_transaction: &SignedTransaction,
-    ) -> Result<(), ValidationError> {
-        let transaction = parse_transaction(signed_transaction)?;
-        let is_mint = transaction.sender == transaction.recipient;
-        if is_mint && !self.minters_pub_keys.contains(&transaction.sender) {
-            return Err(ValidationError::SenderIsRecipient);
+    pub fn apply_block(&mut self, block: Block) -> Result<(), ValidationError> {
+        let mut account_id_to_account = self.account_id_to_account.clone();
+        for transaction in block.transactions {
+            account_id_to_account =
+                apply_transaction(&account_id_to_account, &self.minters_pub_keys, &transaction)?;
         }
 
-        let last_nonce = self
-            .account_id_to_account
-            .get(&transaction.sender)
-            .map_or(0, |state| state.nonce);
-        if last_nonce.checked_add(1) != Some(transaction.nonce) {
-            return Err(ValidationError::InvalidNonce);
-        }
-
-        let (sender_balance, recipient_balance) = if is_mint {
-            let balance = self
-                .balance(&transaction.sender)
-                .checked_add(transaction.amount)
-                .ok_or(ValidationError::BalanceOverflow)?;
-            (balance, balance)
-        } else {
-            let sender_balance = self
-                .balance(&transaction.sender)
-                .checked_sub(transaction.amount)
-                .ok_or(ValidationError::InsufficientBalance)?;
-            let recipient_balance = self
-                .balance(&transaction.recipient)
-                .checked_add(transaction.amount)
-                .ok_or(ValidationError::BalanceOverflow)?;
-            (sender_balance, recipient_balance)
-        };
-
-        let sender_account = self
-            .account_id_to_account
-            .entry(transaction.sender)
-            .or_default();
-        sender_account.balance = sender_balance;
-        sender_account.nonce = transaction.nonce;
-        self.account_id_to_account
-            .entry(transaction.recipient)
-            .or_default()
-            .balance = recipient_balance;
+        self.account_id_to_account = account_id_to_account;
         Ok(())
     }
+}
+
+fn apply_transaction(
+    account_id_to_account: &HashMap<[u8; 32], AccountState>,
+    minters_pub_keys: &HashSet<[u8; 32]>,
+    signed_transaction: &SignedTransaction,
+) -> Result<HashMap<[u8; 32], AccountState>, ValidationError> {
+    let transaction = parse_transaction(signed_transaction)?;
+    let is_mint = transaction.sender == transaction.recipient;
+    if is_mint && !minters_pub_keys.contains(&transaction.sender) {
+        return Err(ValidationError::SenderIsRecipient);
+    }
+
+    let last_nonce = account_id_to_account
+        .get(&transaction.sender)
+        .map_or(0, |state| state.nonce);
+    if last_nonce.checked_add(1) != Some(transaction.nonce) {
+        return Err(ValidationError::InvalidNonce);
+    }
+
+    let (sender_balance, recipient_balance) = if is_mint {
+        let balance = account_id_to_account
+            .get(&transaction.sender)
+            .map_or(0, |state| state.balance)
+            .checked_add(transaction.amount)
+            .ok_or(ValidationError::BalanceOverflow)?;
+        (balance, balance)
+    } else {
+        let sender_balance = account_id_to_account
+            .get(&transaction.sender)
+            .map_or(0, |state| state.balance)
+            .checked_sub(transaction.amount)
+            .ok_or(ValidationError::InsufficientBalance)?;
+        let recipient_balance = account_id_to_account
+            .get(&transaction.recipient)
+            .map_or(0, |state| state.balance)
+            .checked_add(transaction.amount)
+            .ok_or(ValidationError::BalanceOverflow)?;
+        (sender_balance, recipient_balance)
+    };
+
+    let sender_account_state = AccountState {
+        balance: sender_balance,
+        nonce: transaction.nonce,
+    };
+
+    let recipient_account_state = AccountState {
+        balance: recipient_balance,
+        nonce: account_id_to_account
+            .get(&transaction.recipient)
+            .map_or(0, |state| state.nonce),
+    };
+
+    let mut account_id_to_account_after_transaction = account_id_to_account.clone();
+    account_id_to_account_after_transaction.insert(transaction.recipient, recipient_account_state);
+    account_id_to_account_after_transaction.insert(transaction.sender, sender_account_state);
+    Ok(account_id_to_account_after_transaction)
 }
 
 #[cfg(test)]
@@ -105,6 +124,13 @@ mod tests {
     use crate::test_support::{sign_payload, valid_payload};
     use crypto::KeyPair;
     use data_model::iroha::TransactionPayload;
+
+    fn single_transaction_block(transaction: &SignedTransaction) -> Block {
+        Block {
+            transactions: vec![transaction.clone()],
+            ..Block::default()
+        }
+    }
 
     fn funded_ledger(accounts: &[(&KeyPair, u64)], minters: &[&KeyPair]) -> Ledger {
         let test_setup_minter_key = KeyPair::generate();
@@ -147,7 +173,9 @@ mod tests {
             recipient: recipient_key.public_key().to_vec(),
             ..valid_payload(sender_key)
         };
-        ledger.apply_transaction(&sign_payload(sender_key, &payload))
+        ledger.apply_block(single_transaction_block(&sign_payload(
+            sender_key, &payload,
+        )))
     }
 
     #[test]
@@ -241,9 +269,12 @@ mod tests {
         let mut ledger = funded_ledger(&[(&sender_key, 200)], &[]);
         let transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
 
-        assert_eq!(ledger.apply_transaction(&transaction), Ok(()));
         assert_eq!(
-            ledger.apply_transaction(&transaction),
+            ledger.apply_block(single_transaction_block(&transaction)),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.apply_block(single_transaction_block(&transaction)),
             Err(ValidationError::InvalidNonce)
         );
     }

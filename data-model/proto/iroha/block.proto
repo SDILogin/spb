@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package iroha;
+
+import "iroha/transaction.proto";
+
+message Block {
+    uint32 height = 1;
+    bytes previous_block_hash = 2;
+    repeated SignedTransaction transactions = 3;
+}
