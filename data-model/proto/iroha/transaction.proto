@@ -2,12 +2,24 @@ syntax = "proto3";
 
 package iroha;
 
+message Transfer {
+    bytes recipient = 1; // 32-bytes public key (ed25519)
+    uint64 amount = 2; // non-negative amount
+}
+
+message Mint {
+    bytes recipient = 1; // 32-bytes public key (ed25519)
+    uint64 amount = 2; // non-negative amount
+}
+
 message TransactionPayload {
-    uint64 created_at_ms = 2; // unix timestamp in milliseconds
-    uint64 amount = 3; // non-negative amount 
-    bytes sender = 4; // 32-bytes public key (ed25519)
-    bytes recipient = 5; // 32-bytes public key (ed25519)
-    uint64 nonce = 6;
+    uint64 created_at_ms = 1; // unix timestamp in milliseconds
+    bytes sender = 2; // 32-bytes public key (ed25519)
+    uint64 nonce = 3;
+    oneof kind {
+        Transfer transfer = 4;
+        Mint mint = 5;
+    }
 }
 
 message SignedTransaction {

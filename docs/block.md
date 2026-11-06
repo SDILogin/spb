@@ -34,7 +34,7 @@ The ledger accepts a block only if all these rules are true:
 
 The ledger applies the transactions in the order of the list.
 A transaction can use the result of an earlier transaction in the same block.
-For example, a minter can mint and then transfer the new money in one block.
+For example, an admin can mint to an account, and that account can then transfer the money in one block.
 
 If one transaction is rejected, the ledger rejects the full block.
 A rejected block does not change any balance, nonce, height, or hash.

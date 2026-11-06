@@ -1,15 +1,23 @@
 use crypto::{KeyPair, hash};
-use data_model::iroha::{SignedTransaction, TransactionPayload};
+use data_model::iroha::transaction_payload::Kind;
+use data_model::iroha::{Mint, SignedTransaction, TransactionPayload, Transfer};
 use data_model::to_protobuf_bytes;
 
 pub(crate) fn valid_payload(sender_key: &KeyPair) -> TransactionPayload {
     TransactionPayload {
         created_at_ms: 100_000_000,
-        amount: 100,
         sender: sender_key.public_key().to_vec(),
-        recipient: KeyPair::generate().public_key().to_vec(),
         nonce: 1,
+        kind: transfer_kind(KeyPair::generate().public_key().to_vec(), 100),
     }
+}
+
+pub(crate) fn transfer_kind(recipient: Vec<u8>, amount: u64) -> Option<Kind> {
+    Some(Kind::Transfer(Transfer { recipient, amount }))
+}
+
+pub(crate) fn mint_kind(recipient: Vec<u8>, amount: u64) -> Option<Kind> {
+    Some(Kind::Mint(Mint { recipient, amount }))
 }
 
 pub(crate) fn sign_bytes(signer: &KeyPair, payload_bytes: Vec<u8>) -> SignedTransaction {

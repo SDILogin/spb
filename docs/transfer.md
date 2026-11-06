@@ -4,18 +4,23 @@ A transfer moves money from one account to a different account.
 
 ## Payload
 
-Use a `TransactionPayload`:
+Use a `TransactionPayload` with the `Transfer` kind:
 
 | Field | Value |
 |---|---|
 | `sender` | The sender public key (32 bytes). |
-| `recipient` | The recipient public key (32 bytes). It must be different from `sender`. |
-| `amount` | The amount to move. It must be more than 0. |
 | `nonce` | The last nonce of the sender plus 1. The first nonce of an account is 1. |
 | `created_at_ms` | The Unix time in milliseconds. |
+| `kind` | A `Transfer` message. |
 
-If `sender` and `recipient` are the same minter account, the payload is a mint.
-See [mint.md](mint.md).
+The `Transfer` message has these fields:
+
+| Field | Value |
+|---|---|
+| `recipient` | The recipient public key (32 bytes). It must be different from `sender`. |
+| `amount` | The amount to move. It must be more than 0. |
+
+To add new money, see [mint.md](mint.md).
 
 ## Signature
 
@@ -47,11 +52,12 @@ The ledger checks a transfer in this order and stops at the first error:
 |---|---|
 | `HashMismatch` | The hash is not the Blake2b-256 hash of the payload bytes. |
 | `MalformedPayload` | The payload bytes are not a valid `TransactionPayload`. |
+| `MissingKind` | The payload has no `Transfer` or `Mint` message. |
 | `ZeroAmount` | The amount is 0. |
 | `InvalidSender` | The sender is not 32 bytes. |
 | `InvalidRecipient` | The recipient is not 32 bytes. |
+| `SenderIsRecipient` | The sender and the recipient are the same. |
 | `InvalidSignature` | The signature is not 64 bytes, or the sender key pair did not sign the payload. |
-| `SenderIsRecipient` | The sender and the recipient are the same, and the sender is not a minter. |
 | `InvalidNonce` | The nonce is not the last nonce plus 1. A transfer sent two times gets this error. |
 | `InsufficientBalance` | The sender balance is less than the amount. |
 | `BalanceOverflow` | The new recipient balance is more than `u64::MAX`. |

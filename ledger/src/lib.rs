@@ -7,18 +7,20 @@ use std::collections::{HashMap, HashSet};
 
 use data_model::iroha::{Block, SignedTransaction};
 
-use transaction::parse_transaction;
+use transaction::{TransactionKind, parse_transaction};
 
 #[derive(Debug, PartialEq)]
 pub enum ValidationError {
     HashMismatch,
     MalformedPayload,
+    MissingKind,
     ZeroAmount,
     InvalidSender,
     InvalidRecipient,
     SenderIsRecipient,
     InvalidSignature,
     InvalidNonce,
+    NotAdmin,
     InsufficientBalance,
     BalanceOverflow,
 }
@@ -67,61 +69,41 @@ fn apply_transaction(
     signed_transaction: &SignedTransaction,
 ) -> Result<HashMap<[u8; 32], AccountState>, ValidationError> {
     let transaction = parse_transaction(signed_transaction)?;
-    let is_mint = transaction.sender == transaction.recipient;
-    if is_mint && !admins_pub_keys.contains(&transaction.sender) {
-        return Err(ValidationError::SenderIsRecipient);
+    if transaction.kind == TransactionKind::Mint && !admins_pub_keys.contains(&transaction.sender) {
+        return Err(ValidationError::NotAdmin);
     }
-
-    let last_nonce = account_id_to_account
-        .get(&transaction.sender)
-        .map_or(0, |state| state.nonce);
-    if last_nonce.checked_add(1) != Some(transaction.nonce) {
-        return Err(ValidationError::InvalidNonce);
-    }
-
-    let (sender_balance, recipient_balance) = if is_mint {
-        let balance = account_id_to_account
-            .get(&transaction.sender)
-            .map_or(0, |state| state.balance)
-            .checked_add(transaction.amount)
-            .ok_or(ValidationError::BalanceOverflow)?;
-        (balance, balance)
-    } else {
-        let sender_balance = account_id_to_account
-            .get(&transaction.sender)
-            .map_or(0, |state| state.balance)
-            .checked_sub(transaction.amount)
-            .ok_or(ValidationError::InsufficientBalance)?;
-        let recipient_balance = account_id_to_account
-            .get(&transaction.recipient)
-            .map_or(0, |state| state.balance)
-            .checked_add(transaction.amount)
-            .ok_or(ValidationError::BalanceOverflow)?;
-        (sender_balance, recipient_balance)
-    };
-
-    let sender_account_state = AccountState {
-        balance: sender_balance,
-        nonce: transaction.nonce,
-    };
-
-    let recipient_account_state = AccountState {
-        balance: recipient_balance,
-        nonce: account_id_to_account
-            .get(&transaction.recipient)
-            .map_or(0, |state| state.nonce),
-    };
 
     let mut account_id_to_account_after_transaction = account_id_to_account.clone();
-    account_id_to_account_after_transaction.insert(transaction.recipient, recipient_account_state);
-    account_id_to_account_after_transaction.insert(transaction.sender, sender_account_state);
+
+    let sender_account = account_id_to_account_after_transaction
+        .entry(transaction.sender)
+        .or_default();
+    if sender_account.nonce.checked_add(1) != Some(transaction.nonce) {
+        return Err(ValidationError::InvalidNonce);
+    }
+    sender_account.nonce = transaction.nonce;
+    if transaction.kind == TransactionKind::Transfer {
+        sender_account.balance = sender_account
+            .balance
+            .checked_sub(transaction.amount)
+            .ok_or(ValidationError::InsufficientBalance)?;
+    }
+
+    let recipient_account = account_id_to_account_after_transaction
+        .entry(transaction.recipient)
+        .or_default();
+    recipient_account.balance = recipient_account
+        .balance
+        .checked_add(transaction.amount)
+        .ok_or(ValidationError::BalanceOverflow)?;
+
     Ok(account_id_to_account_after_transaction)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{sign_payload, valid_payload};
+    use crate::test_support::{mint_kind, sign_payload, transfer_kind, valid_payload};
     use crypto::KeyPair;
     use data_model::iroha::TransactionPayload;
 
@@ -132,29 +114,35 @@ mod tests {
         }
     }
 
-    fn funded_ledger(accounts: &[(&KeyPair, u64)], minters: &[&KeyPair]) -> Ledger {
-        let test_setup_minter_key = KeyPair::generate();
+    fn funded_ledger(accounts: &[(&KeyPair, u64)], admins: &[&KeyPair]) -> Ledger {
+        let test_setup_admin_key = KeyPair::generate();
         let mut ledger = Ledger::with_genesis(
-            minters
+            admins
                 .iter()
                 .map(|key| key.public_key())
-                .chain([test_setup_minter_key.public_key()])
+                .chain([test_setup_admin_key.public_key()])
                 .collect(),
         );
 
         let mut nonce = 0;
         for (account_key, balance) in accounts {
-            for recipient_key in [&test_setup_minter_key, *account_key] {
-                nonce += 1;
-                transfer(
-                    &mut ledger,
-                    &test_setup_minter_key,
-                    recipient_key,
-                    *balance,
-                    nonce,
-                )
-                .expect("test setup funding failed");
-            }
+            mint(
+                &mut ledger,
+                &test_setup_admin_key,
+                &test_setup_admin_key,
+                *balance,
+                nonce + 1,
+            )
+            .expect("test setup mint failed");
+            transfer(
+                &mut ledger,
+                &test_setup_admin_key,
+                account_key,
+                *balance,
+                nonce + 2,
+            )
+            .expect("test setup transfer failed");
+            nonce += 2;
         }
 
         ledger
@@ -168,9 +156,25 @@ mod tests {
         nonce: u64,
     ) -> Result<(), ValidationError> {
         let payload = TransactionPayload {
-            amount,
             nonce,
-            recipient: recipient_key.public_key().to_vec(),
+            kind: transfer_kind(recipient_key.public_key().to_vec(), amount),
+            ..valid_payload(sender_key)
+        };
+        ledger.apply_block(single_transaction_block(&sign_payload(
+            sender_key, &payload,
+        )))
+    }
+
+    fn mint(
+        ledger: &mut Ledger,
+        sender_key: &KeyPair,
+        recipient_key: &KeyPair,
+        amount: u64,
+        nonce: u64,
+    ) -> Result<(), ValidationError> {
+        let payload = TransactionPayload {
+            nonce,
+            kind: mint_kind(recipient_key.public_key().to_vec(), amount),
             ..valid_payload(sender_key)
         };
         ledger.apply_block(single_transaction_block(&sign_payload(
@@ -326,97 +330,114 @@ mod tests {
     }
 
     #[test]
-    fn minter_mints_to_own_account() {
-        let minter_key = KeyPair::generate();
-        let mut ledger = funded_ledger(&[], &[&minter_key]);
+    fn admin_mints_to_own_account() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
 
-        assert_eq!(
-            transfer(&mut ledger, &minter_key, &minter_key, 100, 1),
-            Ok(())
-        );
-        assert_eq!(ledger.balance(&minter_key.public_key()), 100);
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 100, 1), Ok(()));
+        assert_eq!(ledger.balance(&admin_key.public_key()), 100);
     }
 
     #[test]
-    fn funded_minter_mints() {
-        let minter_key = KeyPair::generate();
-        let mut ledger = funded_ledger(&[(&minter_key, 100)], &[&minter_key]);
+    fn funded_admin_mints() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&admin_key, 100)], &[&admin_key]);
 
-        assert_eq!(
-            transfer(&mut ledger, &minter_key, &minter_key, 50, 1),
-            Ok(())
-        );
-        assert_eq!(ledger.balance(&minter_key.public_key()), 150);
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 50, 1), Ok(()));
+        assert_eq!(ledger.balance(&admin_key.public_key()), 150);
     }
 
     #[test]
-    fn non_minter_self_payload_is_rejected() {
-        let minter_key = KeyPair::generate();
+    fn non_admin_mint_is_rejected() {
+        let admin_key = KeyPair::generate();
         let user_key = KeyPair::generate();
-        let mut ledger = funded_ledger(&[(&user_key, 100)], &[&minter_key]);
+        let recipient_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&user_key, 100)], &[&admin_key]);
 
         assert_eq!(
-            transfer(&mut ledger, &user_key, &user_key, 10, 1),
-            Err(ValidationError::SenderIsRecipient)
+            mint(&mut ledger, &user_key, &recipient_key, 10, 1),
+            Err(ValidationError::NotAdmin)
         );
         assert_eq!(
-            transfer(&mut ledger, &user_key, &user_key, 10, 2),
-            Err(ValidationError::SenderIsRecipient)
+            mint(&mut ledger, &user_key, &recipient_key, 10, 2),
+            Err(ValidationError::NotAdmin)
         );
-        assert_eq!(ledger.balance(&user_key.public_key()), 100);
+        assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
         assert_eq!(
-            transfer(&mut ledger, &user_key, &KeyPair::generate(), 10, 1),
+            transfer(&mut ledger, &user_key, &recipient_key, 10, 1),
             Ok(())
         );
+    }
+
+    #[test]
+    fn admin_mints_to_other_account() {
+        let admin_key = KeyPair::generate();
+        let recipient_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&admin_key, 5)], &[&admin_key]);
+
         assert_eq!(
-            transfer(&mut ledger, &minter_key, &minter_key, 10, 1),
+            mint(&mut ledger, &admin_key, &recipient_key, 100, 1),
             Ok(())
+        );
+        assert_eq!(ledger.balance(&admin_key.public_key()), 5);
+        assert_eq!(ledger.balance(&recipient_key.public_key()), 100);
+        assert_eq!(
+            mint(&mut ledger, &admin_key, &recipient_key, 100, 1),
+            Err(ValidationError::InvalidNonce)
+        );
+    }
+
+    #[test]
+    fn admin_self_transfer_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&admin_key, 100)], &[&admin_key]);
+
+        assert_eq!(
+            transfer(&mut ledger, &admin_key, &admin_key, 10, 1),
+            Err(ValidationError::SenderIsRecipient)
         );
     }
 
     #[test]
     fn replayed_mint_is_rejected() {
-        let minter_key = KeyPair::generate();
-        let mut ledger = funded_ledger(&[], &[&minter_key]);
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
 
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 100, 1), Ok(()));
         assert_eq!(
-            transfer(&mut ledger, &minter_key, &minter_key, 100, 1),
-            Ok(())
-        );
-        assert_eq!(
-            transfer(&mut ledger, &minter_key, &minter_key, 100, 1),
+            mint(&mut ledger, &admin_key, &admin_key, 100, 1),
             Err(ValidationError::InvalidNonce)
         );
-        assert_eq!(ledger.balance(&minter_key.public_key()), 100);
+        assert_eq!(ledger.balance(&admin_key.public_key()), 100);
     }
 
     #[test]
     fn mint_overflow_is_rejected() {
-        let minter_key = KeyPair::generate();
-        let mut ledger = funded_ledger(&[(&minter_key, u64::MAX)], &[&minter_key]);
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&admin_key, u64::MAX)], &[&admin_key]);
 
         assert_eq!(
-            transfer(&mut ledger, &minter_key, &minter_key, 1, 1),
+            mint(&mut ledger, &admin_key, &admin_key, 1, 1),
             Err(ValidationError::BalanceOverflow)
         );
-        assert_eq!(ledger.balance(&minter_key.public_key()), u64::MAX);
+        assert_eq!(ledger.balance(&admin_key.public_key()), u64::MAX);
         assert_eq!(
-            transfer(&mut ledger, &minter_key, &KeyPair::generate(), 1, 1),
+            transfer(&mut ledger, &admin_key, &KeyPair::generate(), 1, 1),
             Ok(())
         );
     }
 
     #[test]
-    fn minter_can_transfer() {
-        let minter_key = KeyPair::generate();
+    fn admin_can_transfer() {
+        let admin_key = KeyPair::generate();
         let recipient_key = KeyPair::generate();
-        let mut ledger = funded_ledger(&[(&minter_key, 100)], &[&minter_key]);
+        let mut ledger = funded_ledger(&[(&admin_key, 100)], &[&admin_key]);
 
         assert_eq!(
-            transfer(&mut ledger, &minter_key, &recipient_key, 30, 1),
+            transfer(&mut ledger, &admin_key, &recipient_key, 30, 1),
             Ok(())
         );
-        assert_eq!(ledger.balance(&minter_key.public_key()), 70);
+        assert_eq!(ledger.balance(&admin_key.public_key()), 70);
         assert_eq!(ledger.balance(&recipient_key.public_key()), 30);
     }
 }
