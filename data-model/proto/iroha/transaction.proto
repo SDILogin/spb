@@ -12,6 +12,10 @@ message Mint {
     uint64 amount = 2; // non-negative amount
 }
 
+message AccountRegistration {
+    bytes account = 1;
+}
+
 message TransactionPayload {
     uint64 created_at_ms = 1; // unix timestamp in milliseconds
     bytes sender = 2; // 32-bytes public key (ed25519)
@@ -19,6 +23,7 @@ message TransactionPayload {
     oneof kind {
         Transfer transfer = 4;
         Mint mint = 5;
+        AccountRegistration account_registration = 6;
     }
 }
 

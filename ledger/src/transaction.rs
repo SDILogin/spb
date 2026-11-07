@@ -1,23 +1,24 @@
 use crypto::{hash, verify_signature};
 use data_model::iroha::transaction_payload::Kind;
-use data_model::iroha::{Mint, SignedTransaction, TransactionPayload, Transfer};
+use data_model::iroha::{
+    AccountRegistration, Mint, SignedTransaction, TransactionPayload, Transfer,
+};
 use prost::Message;
 
 use crate::ValidationError;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum TransactionKind {
-    Transfer,
-    Mint,
+    Transfer { recipient: [u8; 32], amount: u64 },
+    Mint { recipient: [u8; 32], amount: u64 },
+    AccountRegistration { account: [u8; 32] },
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct ParsedTransaction {
-    pub(crate) kind: TransactionKind,
     pub(crate) sender: [u8; 32],
-    pub(crate) recipient: [u8; 32],
-    pub(crate) amount: u64,
     pub(crate) nonce: u64,
+    pub(crate) kind: TransactionKind,
 }
 
 pub(crate) fn parse_transaction(
@@ -30,26 +31,34 @@ pub(crate) fn parse_transaction(
     let payload = TransactionPayload::decode(signed_transaction.payload.as_slice())
         .map_err(|_| ValidationError::MalformedPayload)?;
 
-    let (kind, recipient, amount) = match payload.kind {
-        Some(Kind::Transfer(Transfer { recipient, amount })) => {
-            (TransactionKind::Transfer, recipient, amount)
-        }
-        Some(Kind::Mint(Mint { recipient, amount })) => (TransactionKind::Mint, recipient, amount),
-        None => return Err(ValidationError::MissingKind),
-    };
+    let kind = payload.kind.ok_or(ValidationError::MissingKind)?;
 
-    if amount == 0 {
+    if let Kind::Transfer(Transfer { amount: 0, .. }) | Kind::Mint(Mint { amount: 0, .. }) = kind {
         return Err(ValidationError::ZeroAmount);
     }
 
     let sender = <[u8; 32]>::try_from(payload.sender.as_slice())
         .map_err(|_| ValidationError::InvalidSender)?;
-    let recipient = <[u8; 32]>::try_from(recipient.as_slice())
-        .map_err(|_| ValidationError::InvalidRecipient)?;
 
-    if kind == TransactionKind::Transfer && sender == recipient {
-        return Err(ValidationError::SenderIsRecipient);
-    }
+    let kind = match kind {
+        Kind::Transfer(Transfer { recipient, amount }) => {
+            let recipient = parse_recipient(&recipient)?;
+            if sender == recipient {
+                return Err(ValidationError::SenderIsRecipient);
+            }
+            TransactionKind::Transfer { recipient, amount }
+        }
+        Kind::Mint(Mint { recipient, amount }) => TransactionKind::Mint {
+            recipient: parse_recipient(&recipient)?,
+            amount,
+        },
+        Kind::AccountRegistration(AccountRegistration { account }) => {
+            TransactionKind::AccountRegistration {
+                account: <[u8; 32]>::try_from(account.as_slice())
+                    .map_err(|_| ValidationError::InvalidAccount)?,
+            }
+        }
+    };
 
     let signature = <[u8; 64]>::try_from(signed_transaction.signature.as_slice())
         .map_err(|_| ValidationError::InvalidSignature)?;
@@ -59,18 +68,23 @@ pub(crate) fn parse_transaction(
     }
 
     Ok(ParsedTransaction {
-        kind,
         sender,
-        recipient,
-        amount,
         nonce: payload.nonce,
+        kind,
     })
+}
+
+fn parse_recipient(recipient: &[u8]) -> Result<[u8; 32], ValidationError> {
+    <[u8; 32]>::try_from(recipient).map_err(|_| ValidationError::InvalidRecipient)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{mint_kind, sign_bytes, sign_payload, transfer_kind, valid_payload};
+    use crate::test_support::{
+        account_registration_kind, mint_kind, sign_bytes, sign_payload, transfer_kind,
+        valid_payload,
+    };
     use crypto::KeyPair;
     use data_model::to_protobuf_bytes;
 
@@ -86,11 +100,12 @@ mod tests {
         assert_eq!(
             parse_transaction(&sign_payload(&sender_key, &payload)),
             Ok(ParsedTransaction {
-                kind: TransactionKind::Transfer,
                 sender: sender_key.public_key(),
-                recipient,
-                amount: 100,
                 nonce: payload.nonce,
+                kind: TransactionKind::Transfer {
+                    recipient,
+                    amount: 100,
+                },
             })
         );
     }
@@ -107,12 +122,60 @@ mod tests {
         assert_eq!(
             parse_transaction(&sign_payload(&sender_key, &payload)),
             Ok(ParsedTransaction {
-                kind: TransactionKind::Mint,
                 sender: sender_key.public_key(),
-                recipient,
-                amount: 100,
                 nonce: payload.nonce,
+                kind: TransactionKind::Mint {
+                    recipient,
+                    amount: 100,
+                },
             })
+        );
+    }
+
+    #[test]
+    fn valid_account_registration() {
+        let sender_key = KeyPair::generate();
+        let account = KeyPair::generate().public_key();
+        let payload = TransactionPayload {
+            kind: account_registration_kind(account.to_vec()),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&sender_key, &payload)),
+            Ok(ParsedTransaction {
+                sender: sender_key.public_key(),
+                nonce: payload.nonce,
+                kind: TransactionKind::AccountRegistration { account },
+            })
+        );
+    }
+
+    #[test]
+    fn account_registration_with_short_account() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            kind: account_registration_kind(vec![1; 31]),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&sender_key, &payload)),
+            Err(ValidationError::InvalidAccount)
+        );
+    }
+
+    #[test]
+    fn account_registration_with_wrong_signer() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            kind: account_registration_kind(KeyPair::generate().public_key().to_vec()),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&KeyPair::generate(), &payload)),
+            Err(ValidationError::InvalidSignature)
         );
     }
 

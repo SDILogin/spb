@@ -1,6 +1,7 @@
 # Transfer
 
-A transfer moves money from one account to a different account.
+A transfer moves money from one registered account to a different registered account.
+To add an account, see [account_registration.md](account_registration.md).
 
 ## Payload
 
@@ -41,8 +42,7 @@ The ledger subtracts `amount` from the sender balance.
 The ledger adds `amount` to the recipient balance.
 The ledger stores the new nonce of the sender.
 
-The recipient does not need an account before the transfer.
-A new recipient starts with a balance of 0.
+The sender and the recipient must be registered accounts.
 
 ## Errors
 
@@ -52,14 +52,16 @@ The ledger checks a transfer in this order and stops at the first error:
 |---|---|
 | `HashMismatch` | The hash is not the Blake2b-256 hash of the payload bytes. |
 | `MalformedPayload` | The payload bytes are not a valid `TransactionPayload`. |
-| `MissingKind` | The payload has no `Transfer` or `Mint` message. |
+| `MissingKind` | The payload has no kind message. |
 | `ZeroAmount` | The amount is 0. |
 | `InvalidSender` | The sender is not 32 bytes. |
 | `InvalidRecipient` | The recipient is not 32 bytes. |
 | `SenderIsRecipient` | The sender and the recipient are the same. |
 | `InvalidSignature` | The signature is not 64 bytes, or the sender key pair did not sign the payload. |
+| `InvalidSender` | The sender is not registered. |
 | `InvalidNonce` | The nonce is not the last nonce plus 1. A transfer sent two times gets this error. |
 | `InsufficientBalance` | The sender balance is less than the amount. |
+| `InvalidRecipient` | The recipient is not registered. |
 | `BalanceOverflow` | The new recipient balance is more than `u64::MAX`. |
 
 A rejected transfer does not change any balance or nonce.

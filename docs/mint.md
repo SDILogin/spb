@@ -7,9 +7,11 @@ A mint is a `TransactionPayload` with the `Mint` kind.
 ## Admins
 
 The genesis setup gives the list of admin public keys.
+The genesis setup also registers these accounts.
 Only these accounts can mint.
 
-An admin can mint to any account, and to its own account.
+An admin can mint to any registered account, and to its own account.
+To add an account, see [account_registration.md](account_registration.md).
 An admin can also send regular transfers.
 
 ## Payload
@@ -25,7 +27,7 @@ The `Mint` message has these fields:
 
 | Field | Value |
 |---|---|
-| `recipient` | The public key of the account that gets the money (32 bytes). |
+| `recipient` | The public key of the registered account that gets the money (32 bytes). |
 | `amount` | The amount to add. It must be more than 0. |
 
 ## Signature
@@ -51,11 +53,12 @@ The admin balance does not change, unless the admin is the recipient.
 
 | Error | Cause |
 |---|---|
-| `MissingKind` | The payload has no `Transfer` or `Mint` message. |
+| `MissingKind` | The payload has no kind message. |
 | `ZeroAmount` | The amount is 0. |
-| `InvalidRecipient` | The recipient is not 32 bytes. |
+| `InvalidRecipient` | The recipient is not 32 bytes, or the recipient is not registered. |
 | `InvalidSignature` | The admin key pair did not sign the payload. |
 | `NotAdmin` | The sender is not an admin. |
+| `InvalidSender` | The sender is not registered. |
 | `InvalidNonce` | The nonce is not the last nonce plus 1. A mint sent two times gets this error. |
 | `BalanceOverflow` | The new recipient balance is more than `u64::MAX`. |
 

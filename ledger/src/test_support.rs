@@ -1,6 +1,8 @@
 use crypto::{KeyPair, hash};
 use data_model::iroha::transaction_payload::Kind;
-use data_model::iroha::{Mint, SignedTransaction, TransactionPayload, Transfer};
+use data_model::iroha::{
+    AccountRegistration, Mint, SignedTransaction, TransactionPayload, Transfer,
+};
 use data_model::to_protobuf_bytes;
 
 pub(crate) fn valid_payload(sender_key: &KeyPair) -> TransactionPayload {
@@ -18,6 +20,10 @@ pub(crate) fn transfer_kind(recipient: Vec<u8>, amount: u64) -> Option<Kind> {
 
 pub(crate) fn mint_kind(recipient: Vec<u8>, amount: u64) -> Option<Kind> {
     Some(Kind::Mint(Mint { recipient, amount }))
+}
+
+pub(crate) fn account_registration_kind(account: Vec<u8>) -> Option<Kind> {
+    Some(Kind::AccountRegistration(AccountRegistration { account }))
 }
 
 pub(crate) fn sign_bytes(signer: &KeyPair, payload_bytes: Vec<u8>) -> SignedTransaction {
