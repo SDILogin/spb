@@ -6,6 +6,7 @@ mod test_support;
 use std::collections::{HashMap, HashSet};
 
 use data_model::iroha::{Block, SignedTransaction};
+use prost::Message;
 
 use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
 
@@ -25,6 +26,7 @@ pub enum ValidationError {
     NotAdmin,
     InsufficientBalance,
     BalanceOverflow,
+    InvalidHeight,
 }
 
 #[derive(Clone, Default)]
@@ -35,6 +37,7 @@ struct AccountState {
 
 #[derive(Default)]
 pub struct Ledger {
+    blocks: Vec<Vec<u8>>,
     account_id_to_account: HashMap<[u8; 32], AccountState>,
     admins_pub_keys: HashSet<[u8; 32]>,
 }
@@ -42,12 +45,17 @@ pub struct Ledger {
 impl Ledger {
     pub fn with_genesis(admins_pub_keys: HashSet<[u8; 32]>) -> Ledger {
         Ledger {
+            blocks: vec![],
             account_id_to_account: admins_pub_keys
                 .iter()
                 .map(|admin| (*admin, AccountState::default()))
                 .collect(),
             admins_pub_keys,
         }
+    }
+
+    pub fn height(&self) -> u64 {
+        self.blocks.len() as u64
     }
 
     pub fn balance(&self, account: &[u8; 32]) -> u64 {
@@ -57,6 +65,11 @@ impl Ledger {
     }
 
     pub fn apply_block(&mut self, block: Block) -> Result<(), ValidationError> {
+        if u64::from(block.height) != self.height() + 1 {
+            return Err(ValidationError::InvalidHeight);
+        }
+
+        let block_bytes = block.encode_to_vec();
         let mut account_id_to_account = self.account_id_to_account.clone();
         for transaction in block.transactions {
             account_id_to_account =
@@ -64,6 +77,7 @@ impl Ledger {
         }
 
         self.account_id_to_account = account_id_to_account;
+        self.blocks.push(block_bytes);
         Ok(())
     }
 }
@@ -146,11 +160,29 @@ mod tests {
     use crypto::KeyPair;
     use data_model::iroha::TransactionPayload;
 
-    fn single_transaction_block(transaction: &SignedTransaction) -> Block {
+    fn block_at_height(height: u32, transaction: SignedTransaction) -> Block {
         Block {
-            transactions: vec![transaction.clone()],
+            height,
+            transactions: vec![transaction],
             ..Block::default()
         }
+    }
+
+    fn apply_in_next_block(
+        ledger: &mut Ledger,
+        transaction: SignedTransaction,
+    ) -> Result<(), ValidationError> {
+        let next_height = ledger.height() as u32 + 1;
+        ledger.apply_block(block_at_height(next_height, transaction))
+    }
+
+    fn signed_mint(admin_key: &KeyPair, nonce: u64) -> SignedTransaction {
+        let payload = TransactionPayload {
+            nonce,
+            kind: mint_kind(admin_key.public_key().to_vec(), 10),
+            ..valid_payload(admin_key)
+        };
+        sign_payload(admin_key, &payload)
     }
 
     fn funded_ledger(accounts: &[(&KeyPair, u64)], admins: &[&KeyPair]) -> Ledger {
@@ -209,9 +241,7 @@ mod tests {
             kind: transfer_kind(recipient_key.public_key().to_vec(), amount),
             ..valid_payload(sender_key)
         };
-        ledger.apply_block(single_transaction_block(&sign_payload(
-            sender_key, &payload,
-        )))
+        apply_in_next_block(ledger, sign_payload(sender_key, &payload))
     }
 
     fn register(
@@ -225,9 +255,7 @@ mod tests {
             kind: account_registration_kind(account_key.public_key().to_vec()),
             ..valid_payload(sender_key)
         };
-        ledger.apply_block(single_transaction_block(&sign_payload(
-            sender_key, &payload,
-        )))
+        apply_in_next_block(ledger, sign_payload(sender_key, &payload))
     }
 
     fn mint(
@@ -242,9 +270,7 @@ mod tests {
             kind: mint_kind(recipient_key.public_key().to_vec(), amount),
             ..valid_payload(sender_key)
         };
-        ledger.apply_block(single_transaction_block(&sign_payload(
-            sender_key, &payload,
-        )))
+        apply_in_next_block(ledger, sign_payload(sender_key, &payload))
     }
 
     #[test]
@@ -600,5 +626,108 @@ mod tests {
             mint(&mut ledger, &admin_key, &recipient_key, 10, 1),
             Err(ValidationError::InvalidRecipient)
         );
+    }
+
+    #[test]
+    fn new_ledger_has_height_zero() {
+        let ledger = funded_ledger(&[], &[]);
+
+        assert_eq!(ledger.height(), 0);
+    }
+
+    #[test]
+    fn first_block_has_height_one() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(1, signed_mint(&admin_key, 1))),
+            Ok(())
+        );
+        assert_eq!(ledger.height(), 1);
+    }
+
+    #[test]
+    fn height_grows_by_one_for_each_block() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(1, signed_mint(&admin_key, 1))),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.apply_block(block_at_height(2, signed_mint(&admin_key, 2))),
+            Ok(())
+        );
+        assert_eq!(ledger.height(), 2);
+    }
+
+    #[test]
+    fn block_with_height_zero_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(0, signed_mint(&admin_key, 1))),
+            Err(ValidationError::InvalidHeight)
+        );
+        assert_eq!(ledger.height(), 0);
+    }
+
+    #[test]
+    fn block_with_height_gap_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(2, signed_mint(&admin_key, 1))),
+            Err(ValidationError::InvalidHeight)
+        );
+        assert_eq!(ledger.height(), 0);
+    }
+
+    #[test]
+    fn block_with_repeated_height_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(1, signed_mint(&admin_key, 1))),
+            Ok(())
+        );
+        assert_eq!(
+            ledger.apply_block(block_at_height(1, signed_mint(&admin_key, 2))),
+            Err(ValidationError::InvalidHeight)
+        );
+        assert_eq!(ledger.height(), 1);
+    }
+
+    #[test]
+    fn invalid_height_keeps_state() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(5, signed_mint(&admin_key, 1))),
+            Err(ValidationError::InvalidHeight)
+        );
+        assert_eq!(ledger.balance(&admin_key.public_key()), 0);
+        assert_eq!(
+            ledger.apply_block(block_at_height(1, signed_mint(&admin_key, 1))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn rejected_transaction_keeps_height() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(block_at_height(1, signed_mint(&admin_key, 2))),
+            Err(ValidationError::InvalidNonce)
+        );
+        assert_eq!(ledger.height(), 0);
     }
 }
