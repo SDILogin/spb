@@ -5,13 +5,14 @@ mod test_support;
 
 use std::collections::{HashMap, HashSet};
 
-use data_model::iroha::{Block, SignedTransaction};
+use data_model::iroha::{Block, Genesis, SignedTransaction};
 use prost::Message;
 
 use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
 
 #[derive(Debug, PartialEq)]
 pub enum ValidationError {
+    InvalidGenesis,
     HashMismatch,
     MalformedPayload,
     MissingKind,
@@ -35,7 +36,6 @@ struct AccountState {
     nonce: u64,
 }
 
-#[derive(Default)]
 pub struct Ledger {
     blocks: Vec<Vec<u8>>,
     account_id_to_account: HashMap<[u8; 32], AccountState>,
@@ -43,19 +43,30 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    pub fn with_genesis(admins_pub_keys: HashSet<[u8; 32]>) -> Ledger {
-        Ledger {
-            blocks: vec![],
+    pub fn with_genesis(genesis_bytes: &[u8]) -> Result<Ledger, ValidationError> {
+        let genesis =
+            Genesis::decode(genesis_bytes).map_err(|_| ValidationError::InvalidGenesis)?;
+        let mut admins_pub_keys: HashSet<[u8; 32]> = HashSet::new();
+        for admin_public_key in genesis.admins_public_keys {
+            let admin_public_key: [u8; 32] = <[u8; 32]>::try_from(admin_public_key.as_slice())
+                .map_err(|_| ValidationError::InvalidAccount)?;
+
+            admins_pub_keys.insert(admin_public_key);
+        }
+
+        let ledger = Ledger {
+            blocks: vec![genesis_bytes.to_vec()],
             account_id_to_account: admins_pub_keys
                 .iter()
                 .map(|admin| (*admin, AccountState::default()))
                 .collect(),
             admins_pub_keys,
-        }
+        };
+        Ok(ledger)
     }
 
     pub fn height(&self) -> u64 {
-        self.blocks.len() as u64
+        self.blocks.len() as u64 - 1
     }
 
     pub fn balance(&self, account: &[u8; 32]) -> u64 {
@@ -70,36 +81,44 @@ impl Ledger {
         }
 
         let block_bytes = block.encode_to_vec();
-        let mut account_id_to_account = self.account_id_to_account.clone();
+        let mut ledger_snapshot = LedgerSnapshot {
+            account_id_to_account: self.account_id_to_account.clone(),
+            admins_pub_keys: self.admins_pub_keys.clone(),
+        };
         for transaction in block.transactions {
-            account_id_to_account =
-                apply_transaction(&account_id_to_account, &self.admins_pub_keys, &transaction)?;
+            ledger_snapshot = apply_transaction(&ledger_snapshot, &transaction)?;
         }
 
-        self.account_id_to_account = account_id_to_account;
+        self.admins_pub_keys = ledger_snapshot.admins_pub_keys;
+        self.account_id_to_account = ledger_snapshot.account_id_to_account;
         self.blocks.push(block_bytes);
         Ok(())
     }
 }
 
+struct LedgerSnapshot {
+    account_id_to_account: HashMap<[u8; 32], AccountState>,
+    admins_pub_keys: HashSet<[u8; 32]>,
+}
+
 fn apply_transaction(
-    account_id_to_account: &HashMap<[u8; 32], AccountState>,
-    admins_pub_keys: &HashSet<[u8; 32]>,
+    ledger_snapshot: &LedgerSnapshot,
     signed_transaction: &SignedTransaction,
-) -> Result<HashMap<[u8; 32], AccountState>, ValidationError> {
+) -> Result<LedgerSnapshot, ValidationError> {
     let ParsedTransaction {
         sender,
         nonce,
         kind,
     } = parse_transaction(signed_transaction)?;
 
+    let admins_pub_keys = &ledger_snapshot.admins_pub_keys;
     let needs_admin = !matches!(kind, TransactionKind::Transfer { .. });
     if needs_admin && !admins_pub_keys.contains(&sender) {
         return Err(ValidationError::NotAdmin);
     }
 
-    let mut account_id_to_account_after_transaction = account_id_to_account.clone();
-
+    let mut admins_pub_keys_after_transaction = admins_pub_keys.clone();
+    let mut account_id_to_account_after_transaction = ledger_snapshot.account_id_to_account.clone();
     let sender_account = account_id_to_account_after_transaction
         .get_mut(&sender)
         .ok_or(ValidationError::InvalidSender)?;
@@ -109,6 +128,23 @@ fn apply_transaction(
     sender_account.nonce = nonce;
 
     match kind {
+        TransactionKind::AddAdmin { public_key } => {
+            let account_exist = ledger_snapshot
+                .account_id_to_account
+                .contains_key(&public_key);
+
+            if account_exist {
+                admins_pub_keys_after_transaction.insert(public_key);
+            } else {
+                return Err(ValidationError::InvalidAccount);
+            }
+        }
+        TransactionKind::RemoveAdmin { public_key } => {
+            let removed = admins_pub_keys_after_transaction.remove(&public_key);
+            if !removed {
+                return Err(ValidationError::NotAdmin);
+            }
+        }
         TransactionKind::Transfer { recipient, amount } => {
             sender_account.balance = sender_account
                 .balance
@@ -133,7 +169,11 @@ fn apply_transaction(
         }
     }
 
-    Ok(account_id_to_account_after_transaction)
+    let ledger_snapshot_after_transaction = LedgerSnapshot {
+        account_id_to_account: account_id_to_account_after_transaction,
+        admins_pub_keys: admins_pub_keys_after_transaction,
+    };
+    Ok(ledger_snapshot_after_transaction)
 }
 
 fn credit(
@@ -155,7 +195,13 @@ fn credit(
 mod tests {
     use super::*;
     use crate::test_support::{
-        account_registration_kind, mint_kind, sign_payload, transfer_kind, valid_payload,
+        account_registration_kind, 
+        add_admin_kind, 
+        mint_kind, 
+        remove_admin_kind, 
+        sign_payload,
+        transfer_kind, 
+        valid_payload,
     };
     use crypto::KeyPair;
     use data_model::iroha::TransactionPayload;
@@ -185,14 +231,26 @@ mod tests {
         sign_payload(admin_key, &payload)
     }
 
+    fn genesis_bytes(admins: &[&KeyPair]) -> Vec<u8> {
+        Genesis {
+            created_at_ms: 100_000_000,
+            admins_public_keys: admins.iter().map(|key| key.public_key().to_vec()).collect(),
+        }
+        .encode_to_vec()
+    }
+
+    fn ledger_with_admins(admins: &[&KeyPair]) -> Ledger {
+        Ledger::with_genesis(&genesis_bytes(admins)).expect("test setup genesis failed")
+    }
+
     fn funded_ledger(accounts: &[(&KeyPair, u64)], admins: &[&KeyPair]) -> Ledger {
         let test_setup_admin_key = KeyPair::generate();
-        let mut ledger = Ledger::with_genesis(
-            admins
+        let mut ledger = ledger_with_admins(
+            &admins
                 .iter()
-                .map(|key| key.public_key())
-                .chain([test_setup_admin_key.public_key()])
-                .collect(),
+                .copied()
+                .chain([&test_setup_admin_key])
+                .collect::<Vec<_>>(),
         );
 
         let mut nonce = 0;
@@ -239,6 +297,34 @@ mod tests {
         let payload = TransactionPayload {
             nonce,
             kind: transfer_kind(recipient_key.public_key().to_vec(), amount),
+            ..valid_payload(sender_key)
+        };
+        apply_in_next_block(ledger, sign_payload(sender_key, &payload))
+    }
+
+    fn add_admin(
+        ledger: &mut Ledger,
+        sender_key: &KeyPair,
+        admin_key: &KeyPair,
+        nonce: u64,
+    ) -> Result<(), ValidationError> {
+        let payload = TransactionPayload {
+            nonce,
+            kind: add_admin_kind(admin_key.public_key().to_vec()),
+            ..valid_payload(sender_key)
+        };
+        apply_in_next_block(ledger, sign_payload(sender_key, &payload))
+    }
+
+    fn remove_admin(
+        ledger: &mut Ledger,
+        sender_key: &KeyPair,
+        admin_key: &KeyPair,
+        nonce: u64,
+    ) -> Result<(), ValidationError> {
+        let payload = TransactionPayload {
+            nonce,
+            kind: remove_admin_kind(admin_key.public_key().to_vec()),
             ..valid_payload(sender_key)
         };
         apply_in_next_block(ledger, sign_payload(sender_key, &payload))
@@ -332,7 +418,7 @@ mod tests {
     fn unknown_sender_is_rejected() {
         let sender_key = KeyPair::generate();
         let recipient_key = KeyPair::generate();
-        let mut ledger = Ledger::default();
+        let mut ledger = ledger_with_admins(&[]);
 
         assert_eq!(
             transfer(&mut ledger, &sender_key, &recipient_key, 1, 1),
@@ -729,5 +815,249 @@ mod tests {
             Err(ValidationError::InvalidNonce)
         );
         assert_eq!(ledger.height(), 0);
+    }
+
+    #[test]
+    fn genesis_registers_admins() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = ledger_with_admins(&[&admin_key]);
+
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 10, 1), Ok(()));
+        assert_eq!(ledger.balance(&admin_key.public_key()), 10);
+    }
+
+    #[test]
+    fn malformed_genesis_is_rejected() {
+        let result = Ledger::with_genesis(&[0xff]);
+
+        assert_eq!(result.err(), Some(ValidationError::InvalidGenesis));
+    }
+
+    #[test]
+    fn genesis_with_short_admin_key_is_rejected() {
+        let genesis = Genesis {
+            created_at_ms: 100_000_000,
+            admins_public_keys: vec![vec![1; 31]],
+        };
+
+        let result = Ledger::with_genesis(&genesis.encode_to_vec());
+
+        assert_eq!(result.err(), Some(ValidationError::InvalidAccount));
+    }
+
+    #[test]
+    fn added_admin_can_mint() {
+        let admin_key = KeyPair::generate();
+        let new_admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&new_admin_key, 0)], &[&admin_key]);
+
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &new_admin_key, 1),
+            Ok(())
+        );
+
+        assert_eq!(
+            mint(&mut ledger, &new_admin_key, &new_admin_key, 10, 1),
+            Ok(())
+        );
+        assert_eq!(ledger.balance(&new_admin_key.public_key()), 10);
+    }
+
+    #[test]
+    fn non_admin_add_admin_is_rejected() {
+        let account_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&account_key, 0)], &[]);
+
+        assert_eq!(
+            add_admin(&mut ledger, &account_key, &account_key, 1),
+            Err(ValidationError::NotAdmin)
+        );
+        assert_eq!(
+            mint(&mut ledger, &account_key, &account_key, 10, 1),
+            Err(ValidationError::NotAdmin)
+        );
+    }
+
+    #[test]
+    fn removed_admin_cannot_mint() {
+        let admin_key = KeyPair::generate();
+        let removed_admin_key = KeyPair::generate();
+        let mut ledger = ledger_with_admins(&[&admin_key, &removed_admin_key]);
+
+        assert_eq!(
+            remove_admin(&mut ledger, &admin_key, &removed_admin_key, 1),
+            Ok(())
+        );
+
+        assert_eq!(
+            mint(&mut ledger, &removed_admin_key, &removed_admin_key, 10, 1),
+            Err(ValidationError::NotAdmin)
+        );
+    }
+
+    #[test]
+    fn non_admin_remove_admin_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let account_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&account_key, 0)], &[&admin_key]);
+
+        assert_eq!(
+            remove_admin(&mut ledger, &account_key, &admin_key, 1),
+            Err(ValidationError::NotAdmin)
+        );
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 10, 1), Ok(()));
+    }
+
+    #[test]
+    fn removal_of_unknown_admin_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let account_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&account_key, 0)], &[&admin_key]);
+
+        assert_eq!(
+            remove_admin(&mut ledger, &admin_key, &account_key, 1),
+            Err(ValidationError::NotAdmin)
+        );
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 10, 1), Ok(()));
+    }
+
+    #[test]
+    fn last_admin_can_remove_own_key() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = ledger_with_admins(&[&admin_key]);
+
+        assert_eq!(remove_admin(&mut ledger, &admin_key, &admin_key, 1), Ok(()));
+
+        assert_eq!(
+            mint(&mut ledger, &admin_key, &admin_key, 10, 2),
+            Err(ValidationError::NotAdmin)
+        );
+    }
+
+    #[test]
+    fn genesis_bytes_are_the_first_block() {
+        let admin_key = KeyPair::generate();
+        let genesis = genesis_bytes(&[&admin_key]);
+
+        let ledger = Ledger::with_genesis(&genesis).expect("genesis is valid");
+
+        assert_eq!(ledger.blocks, vec![genesis]);
+    }
+
+    #[test]
+    fn genesis_stays_first_after_a_block() {
+        let admin_key = KeyPair::generate();
+        let genesis = genesis_bytes(&[&admin_key]);
+        let mut ledger = Ledger::with_genesis(&genesis).expect("genesis is valid");
+
+        assert_eq!(mint(&mut ledger, &admin_key, &admin_key, 10, 1), Ok(()));
+
+        assert_eq!(ledger.blocks.len(), 2);
+        assert_eq!(ledger.blocks[0], genesis);
+    }
+
+    #[test]
+    fn genesis_with_no_admins_is_valid() {
+        let ledger = ledger_with_admins(&[]);
+
+        assert_eq!(ledger.height(), 0);
+    }
+
+    #[test]
+    fn add_admin_for_unregistered_account_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let unregistered_key = KeyPair::generate();
+        let mut ledger = ledger_with_admins(&[&admin_key]);
+
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &unregistered_key, 1),
+            Err(ValidationError::InvalidAccount)
+        );
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &admin_key, 1),
+            Ok(()),
+            "the rejected transaction must not use the nonce"
+        );
+    }
+
+    #[test]
+    fn repeated_add_admin_is_accepted() {
+        let admin_key = KeyPair::generate();
+        let new_admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&new_admin_key, 0)], &[&admin_key]);
+
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &new_admin_key, 1),
+            Ok(())
+        );
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &new_admin_key, 2),
+            Ok(())
+        );
+
+        assert_eq!(
+            remove_admin(&mut ledger, &admin_key, &new_admin_key, 3),
+            Ok(())
+        );
+        assert_eq!(
+            mint(&mut ledger, &new_admin_key, &new_admin_key, 10, 1),
+            Err(ValidationError::NotAdmin)
+        );
+    }
+
+    #[test]
+    fn replayed_add_admin_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let new_admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&new_admin_key, 0)], &[&admin_key]);
+
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &new_admin_key, 1),
+            Ok(())
+        );
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &new_admin_key, 1),
+            Err(ValidationError::InvalidNonce)
+        );
+    }
+
+    #[test]
+    fn removed_admin_keeps_account() {
+        let admin_key = KeyPair::generate();
+        let removed_admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&removed_admin_key, 100)], &[&admin_key]);
+        assert_eq!(
+            add_admin(&mut ledger, &admin_key, &removed_admin_key, 1),
+            Ok(())
+        );
+
+        assert_eq!(
+            remove_admin(&mut ledger, &admin_key, &removed_admin_key, 2),
+            Ok(())
+        );
+
+        assert_eq!(ledger.balance(&removed_admin_key.public_key()), 100);
+        assert_eq!(
+            transfer(&mut ledger, &removed_admin_key, &admin_key, 40, 1),
+            Ok(())
+        );
+        assert_eq!(ledger.balance(&admin_key.public_key()), 40);
+    }
+
+    #[test]
+    fn rejected_remove_admin_keeps_admin_list() {
+        let admin_key = KeyPair::generate();
+        let other_admin_key = KeyPair::generate();
+        let mut ledger = ledger_with_admins(&[&admin_key, &other_admin_key]);
+
+        assert_eq!(
+            remove_admin(&mut ledger, &admin_key, &other_admin_key, 5),
+            Err(ValidationError::InvalidNonce)
+        );
+
+        assert_eq!(
+            mint(&mut ledger, &other_admin_key, &other_admin_key, 10, 1),
+            Ok(())
+        );
     }
 }

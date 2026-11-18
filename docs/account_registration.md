@@ -3,7 +3,7 @@
 An account registration adds a new account to the ledger.
 
 An account must be registered before it can send or receive money.
-The genesis setup registers each admin account.
+The genesis registers each admin account. See [genesis.md](genesis.md).
 
 ## Payload
 

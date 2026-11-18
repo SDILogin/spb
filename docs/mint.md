@@ -6,9 +6,10 @@ A mint is a `TransactionPayload` with the `Mint` kind.
 
 ## Admins
 
-The genesis setup gives the list of admin public keys.
-The genesis setup also registers these accounts.
-Only these accounts can mint.
+The genesis gives the first list of admin public keys. See [genesis.md](genesis.md).
+The genesis also registers these accounts.
+An admin can add or remove admins later. See [admin.md](admin.md).
+Only an admin can mint.
 
 An admin can mint to any registered account, and to its own account.
 To add an account, see [account_registration.md](account_registration.md).

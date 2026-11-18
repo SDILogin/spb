@@ -1,7 +1,8 @@
 use crypto::{hash, verify_signature};
 use data_model::iroha::transaction_payload::Kind;
 use data_model::iroha::{
-    AccountRegistration, Mint, SignedTransaction, TransactionPayload, Transfer,
+    AccountRegistration, AddAdmin, Mint, RemoveAdmin, SignedTransaction, TransactionPayload,
+    Transfer,
 };
 use prost::Message;
 
@@ -9,6 +10,8 @@ use crate::ValidationError;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum TransactionKind {
+    AddAdmin { public_key: [u8; 32] },
+    RemoveAdmin { public_key: [u8; 32] },
     Transfer { recipient: [u8; 32], amount: u64 },
     Mint { recipient: [u8; 32], amount: u64 },
     AccountRegistration { account: [u8; 32] },
@@ -41,6 +44,24 @@ pub(crate) fn parse_transaction(
         .map_err(|_| ValidationError::InvalidSender)?;
 
     let kind = match kind {
+        Kind::AddAdmin(AddAdmin { admin_public_key }) => {
+            let admin_public_key_array: [u8; 32] =
+                <[u8; 32]>::try_from(admin_public_key.as_slice())
+                    .map_err(|_| ValidationError::InvalidAccount)?;
+
+            TransactionKind::AddAdmin {
+                public_key: admin_public_key_array,
+            }
+        }
+        Kind::RemoveAdmin(RemoveAdmin { admin_public_key }) => {
+            let admin_public_key_array: [u8; 32] =
+                <[u8; 32]>::try_from(admin_public_key.as_slice())
+                    .map_err(|_| ValidationError::InvalidAccount)?;
+
+            TransactionKind::RemoveAdmin {
+                public_key: admin_public_key_array,
+            }
+        }
         Kind::Transfer(Transfer { recipient, amount }) => {
             let recipient = parse_recipient(&recipient)?;
             if sender == recipient {
@@ -82,8 +103,8 @@ fn parse_recipient(recipient: &[u8]) -> Result<[u8; 32], ValidationError> {
 mod tests {
     use super::*;
     use crate::test_support::{
-        account_registration_kind, mint_kind, sign_bytes, sign_payload, transfer_kind,
-        valid_payload,
+        account_registration_kind, add_admin_kind, mint_kind, remove_admin_kind, sign_bytes,
+        sign_payload, transfer_kind, valid_payload,
     };
     use crypto::KeyPair;
     use data_model::to_protobuf_bytes;
@@ -490,6 +511,86 @@ mod tests {
         assert_eq!(
             parse_transaction(&sign_payload(&sender_key, &payload)),
             Err(ValidationError::SenderIsRecipient)
+        );
+    }
+
+    #[test]
+    fn valid_add_admin() {
+        let sender_key = KeyPair::generate();
+        let public_key = KeyPair::generate().public_key();
+        let payload = TransactionPayload {
+            kind: add_admin_kind(public_key.to_vec()),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&sender_key, &payload)),
+            Ok(ParsedTransaction {
+                sender: sender_key.public_key(),
+                nonce: payload.nonce,
+                kind: TransactionKind::AddAdmin { public_key },
+            })
+        );
+    }
+
+    #[test]
+    fn valid_remove_admin() {
+        let sender_key = KeyPair::generate();
+        let public_key = KeyPair::generate().public_key();
+        let payload = TransactionPayload {
+            kind: remove_admin_kind(public_key.to_vec()),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&sender_key, &payload)),
+            Ok(ParsedTransaction {
+                sender: sender_key.public_key(),
+                nonce: payload.nonce,
+                kind: TransactionKind::RemoveAdmin { public_key },
+            })
+        );
+    }
+
+    #[test]
+    fn add_admin_with_short_key() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            kind: add_admin_kind(vec![1; 31]),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&sender_key, &payload)),
+            Err(ValidationError::InvalidAccount)
+        );
+    }
+
+    #[test]
+    fn remove_admin_with_long_key() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            kind: remove_admin_kind(vec![1; 33]),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&sender_key, &payload)),
+            Err(ValidationError::InvalidAccount)
+        );
+    }
+
+    #[test]
+    fn add_admin_with_wrong_signer() {
+        let sender_key = KeyPair::generate();
+        let payload = TransactionPayload {
+            kind: add_admin_kind(KeyPair::generate().public_key().to_vec()),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&sign_payload(&KeyPair::generate(), &payload)),
+            Err(ValidationError::InvalidSignature)
         );
     }
 }
