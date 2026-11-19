@@ -1,7 +1,6 @@
 # Block
 
-Status: the ledger checks the height, the previous hash, and the transactions.
-The ledger does not reject empty blocks yet.
+Status: the ledger checks all the rules in this file.
 
 A block is an ordered list of signed transactions.
 Each block links to the block before it.

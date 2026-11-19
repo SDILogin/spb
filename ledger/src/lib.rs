@@ -15,6 +15,7 @@ use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
 pub enum ValidationError {
     InvalidGenesis,
     InvalidBlock,
+    EmptyBlock,
     HashMismatch,
     MalformedPayload,
     MissingKind,
@@ -81,6 +82,10 @@ impl Ledger {
     pub fn apply_block(&mut self, block_bytes: Vec<u8>) -> Result<(), ValidationError> {
         let block =
             Block::decode(block_bytes.as_slice()).map_err(|_| ValidationError::InvalidBlock)?;
+
+        if block.transactions.is_empty() {
+            return Err(ValidationError::EmptyBlock);
+        }
 
         if u64::from(block.height) != self.height() + 1 {
             return Err(ValidationError::InvalidHeight);
@@ -1257,5 +1262,55 @@ mod tests {
         };
 
         assert_eq!(ledger.apply_block(second_block.encode_to_vec()), Ok(()));
+    }
+
+    #[test]
+    fn empty_block_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+        let block = Block {
+            height: 1,
+            previous_block_hash: last_block_hash(&ledger),
+            transactions: vec![],
+        };
+
+        assert_eq!(
+            ledger.apply_block(block.encode_to_vec()),
+            Err(ValidationError::EmptyBlock)
+        );
+    }
+
+    #[test]
+    fn empty_block_keeps_state() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+        let genesis_hash = last_block_hash(&ledger);
+        let block = Block {
+            height: 1,
+            previous_block_hash: genesis_hash.clone(),
+            transactions: vec![],
+        };
+
+        assert_eq!(
+            ledger.apply_block(block.encode_to_vec()),
+            Err(ValidationError::EmptyBlock)
+        );
+
+        assert_eq!(ledger.height(), 0);
+        assert_eq!(last_block_hash(&ledger), genesis_hash);
+        assert_eq!(
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn empty_bytes_are_an_empty_block() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(ledger.apply_block(vec![]), Err(ValidationError::EmptyBlock));
     }
 }
