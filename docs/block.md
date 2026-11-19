@@ -48,6 +48,7 @@ Because of this, the full block is rejected.
 
 | Error | Cause |
 |---|---|
+| `InvalidBlock` | The bytes are not a valid `Block` message. |
 | `InvalidHeight` | The height is not the last height plus 1. |
 | `InvalidPreviousHash` | The previous hash is not the hash of the last block. |
 | `EmptyBlock` | The block has no transactions. |

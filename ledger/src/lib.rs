@@ -14,6 +14,7 @@ use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
 #[derive(Debug, PartialEq)]
 pub enum ValidationError {
     InvalidGenesis,
+    InvalidBlock,
     HashMismatch,
     MalformedPayload,
     MissingKind,
@@ -77,7 +78,10 @@ impl Ledger {
             .map_or(0, |state| state.balance)
     }
 
-    pub fn apply_block(&mut self, block: Block) -> Result<(), ValidationError> {
+    pub fn apply_block(&mut self, block_bytes: Vec<u8>) -> Result<(), ValidationError> {
+        let block =
+            Block::decode(block_bytes.as_slice()).map_err(|_| ValidationError::InvalidBlock)?;
+
         if u64::from(block.height) != self.height() + 1 {
             return Err(ValidationError::InvalidHeight);
         }
@@ -88,7 +92,6 @@ impl Ledger {
             return Err(ValidationError::InvalidPreviousHash);
         }
 
-        let block_bytes = block.encode_to_vec();
         let mut ledger_snapshot = LedgerSnapshot {
             account_id_to_account: self.account_id_to_account.clone(),
             admins_pub_keys: self.admins_pub_keys.clone(),
@@ -227,7 +230,7 @@ mod tests {
         transaction: SignedTransaction,
     ) -> Result<(), ValidationError> {
         let next_height = ledger.height() as u32 + 1;
-        ledger.apply_block(block_at_height(ledger, next_height, transaction))
+        ledger.apply_block(block_at_height(ledger, next_height, transaction).encode_to_vec())
     }
 
     fn signed_mint(admin_key: &KeyPair, nonce: u64) -> SignedTransaction {
@@ -735,7 +738,9 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Ok(())
         );
         assert_eq!(ledger.height(), 1);
@@ -747,11 +752,15 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Ok(())
         );
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 2, signed_mint(&admin_key, 2))),
+            ledger.apply_block(
+                block_at_height(&ledger, 2, signed_mint(&admin_key, 2)).encode_to_vec()
+            ),
             Ok(())
         );
         assert_eq!(ledger.height(), 2);
@@ -763,7 +772,9 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 0, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 0, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Err(ValidationError::InvalidHeight)
         );
         assert_eq!(ledger.height(), 0);
@@ -775,7 +786,9 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 2, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 2, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Err(ValidationError::InvalidHeight)
         );
         assert_eq!(ledger.height(), 0);
@@ -787,11 +800,15 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Ok(())
         );
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 2))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 2)).encode_to_vec()
+            ),
             Err(ValidationError::InvalidHeight)
         );
         assert_eq!(ledger.height(), 1);
@@ -803,12 +820,16 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 5, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 5, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Err(ValidationError::InvalidHeight)
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), 0);
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Ok(())
         );
     }
@@ -819,7 +840,9 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
 
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 2))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 2)).encode_to_vec()
+            ),
             Err(ValidationError::InvalidNonce)
         );
         assert_eq!(ledger.height(), 0);
@@ -1080,7 +1103,7 @@ mod tests {
             transactions: vec![signed_mint(&admin_key, 1)],
         };
 
-        assert_eq!(ledger.apply_block(block), Ok(()));
+        assert_eq!(ledger.apply_block(block.encode_to_vec()), Ok(()));
     }
 
     #[test]
@@ -1089,14 +1112,14 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
         let first_block = block_at_height(&ledger, 1, signed_mint(&admin_key, 1));
         let first_block_hash = hash(&first_block.encode_to_vec()).to_vec();
-        assert_eq!(ledger.apply_block(first_block), Ok(()));
+        assert_eq!(ledger.apply_block(first_block.encode_to_vec()), Ok(()));
         let second_block = Block {
             height: 2,
             previous_block_hash: first_block_hash,
             transactions: vec![signed_mint(&admin_key, 2)],
         };
 
-        assert_eq!(ledger.apply_block(second_block), Ok(()));
+        assert_eq!(ledger.apply_block(second_block.encode_to_vec()), Ok(()));
     }
 
     #[test]
@@ -1105,7 +1128,9 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key]);
         let genesis_hash = last_block_hash(&ledger);
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Ok(())
         );
         let second_block = Block {
@@ -1115,7 +1140,7 @@ mod tests {
         };
 
         assert_eq!(
-            ledger.apply_block(second_block),
+            ledger.apply_block(second_block.encode_to_vec()),
             Err(ValidationError::InvalidPreviousHash)
         );
     }
@@ -1128,7 +1153,7 @@ mod tests {
         block.previous_block_hash[0] ^= 1;
 
         assert_eq!(
-            ledger.apply_block(block),
+            ledger.apply_block(block.encode_to_vec()),
             Err(ValidationError::InvalidPreviousHash)
         );
     }
@@ -1143,7 +1168,7 @@ mod tests {
         };
 
         assert_eq!(
-            ledger.apply_block(block),
+            ledger.apply_block(block.encode_to_vec()),
             Err(ValidationError::InvalidPreviousHash)
         );
     }
@@ -1158,7 +1183,7 @@ mod tests {
         };
 
         assert_eq!(
-            ledger.apply_block(block),
+            ledger.apply_block(block.encode_to_vec()),
             Err(ValidationError::InvalidPreviousHash)
         );
     }
@@ -1173,15 +1198,64 @@ mod tests {
         };
 
         assert_eq!(
-            ledger.apply_block(block),
+            ledger.apply_block(block.encode_to_vec()),
             Err(ValidationError::InvalidPreviousHash)
         );
 
         assert_eq!(ledger.height(), 0);
         assert_eq!(ledger.balance(&admin_key.public_key()), 0);
         assert_eq!(
-            ledger.apply_block(block_at_height(&ledger, 1, signed_mint(&admin_key, 1))),
+            ledger.apply_block(
+                block_at_height(&ledger, 1, signed_mint(&admin_key, 1)).encode_to_vec()
+            ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn malformed_block_is_rejected() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+
+        assert_eq!(
+            ledger.apply_block(vec![0xff]),
+            Err(ValidationError::InvalidBlock)
+        );
+        assert_eq!(ledger.height(), 0);
+    }
+
+    fn block_bytes_with_unknown_field(block: &Block) -> Vec<u8> {
+        let mut block_bytes = block.encode_to_vec();
+        block_bytes.extend([0x78, 0x01]);
+        block_bytes
+    }
+
+    #[test]
+    fn block_bytes_are_stored_as_received() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+        let block = block_at_height(&ledger, 1, signed_mint(&admin_key, 1));
+        let block_bytes = block_bytes_with_unknown_field(&block);
+        assert_ne!(block_bytes, block.encode_to_vec());
+
+        assert_eq!(ledger.apply_block(block_bytes.clone()), Ok(()));
+
+        assert_eq!(ledger.blocks.last(), Some(&block_bytes));
+    }
+
+    #[test]
+    fn next_block_links_to_received_bytes() {
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key]);
+        let first_block = block_at_height(&ledger, 1, signed_mint(&admin_key, 1));
+        let first_block_bytes = block_bytes_with_unknown_field(&first_block);
+        assert_eq!(ledger.apply_block(first_block_bytes.clone()), Ok(()));
+        let second_block = Block {
+            height: 2,
+            previous_block_hash: hash(&first_block_bytes).to_vec(),
+            transactions: vec![signed_mint(&admin_key, 2)],
+        };
+
+        assert_eq!(ledger.apply_block(second_block.encode_to_vec()), Ok(()));
     }
 }
