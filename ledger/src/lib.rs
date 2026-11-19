@@ -87,7 +87,7 @@ impl Ledger {
             return Err(ValidationError::EmptyBlock);
         }
 
-        if u64::from(block.height) != self.height() + 1 {
+        if block.height != self.height() + 1 {
             return Err(ValidationError::InvalidHeight);
         }
 
@@ -222,7 +222,7 @@ mod tests {
         hash(last_block).to_vec()
     }
 
-    fn block_at_height(ledger: &Ledger, height: u32, transaction: SignedTransaction) -> Block {
+    fn block_at_height(ledger: &Ledger, height: u64, transaction: SignedTransaction) -> Block {
         Block {
             height,
             previous_block_hash: last_block_hash(ledger),
@@ -234,7 +234,7 @@ mod tests {
         ledger: &mut Ledger,
         transaction: SignedTransaction,
     ) -> Result<(), ValidationError> {
-        let next_height = ledger.height() as u32 + 1;
+        let next_height = ledger.height() + 1;
         ledger.apply_block(block_at_height(ledger, next_height, transaction).encode_to_vec())
     }
 

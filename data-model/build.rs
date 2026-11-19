@@ -9,5 +9,5 @@ fn main() {
         )
         .unwrap();
 
-    println!("cargo:rerun-if-changed=proto/iroha/transaction.proto");
+    println!("cargo:rerun-if-changed=proto");
 }
