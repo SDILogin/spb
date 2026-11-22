@@ -9,3 +9,13 @@ message Block {
     bytes previous_block_hash = 2;
     repeated SignedTransaction transactions = 3;
 }
+
+message BlockSignature {
+    bytes public_key = 1;
+    bytes signature = 2;
+}
+
+message SignedBlock {
+    bytes payload = 1; // encoded Block
+    repeated BlockSignature signatures = 2;
+}

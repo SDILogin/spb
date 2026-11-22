@@ -4,7 +4,6 @@ use data_model::iroha::{
     AccountRegistration, AddAdmin, Mint, RemoveAdmin, SignedTransaction, TransactionPayload,
     Transfer,
 };
-use data_model::to_protobuf_bytes;
 
 pub(crate) fn valid_payload(sender_key: &KeyPair) -> TransactionPayload {
     TransactionPayload {
@@ -35,14 +34,13 @@ pub(crate) fn remove_admin_kind(admin_public_key: Vec<u8>) -> Option<Kind> {
     Some(Kind::RemoveAdmin(RemoveAdmin { admin_public_key }))
 }
 
-pub(crate) fn sign_bytes(signer: &KeyPair, payload_bytes: Vec<u8>) -> SignedTransaction {
+pub(crate) fn signed_transaction(
+    signer: &KeyPair,
+    transaction_payload: Vec<u8>,
+) -> SignedTransaction {
     SignedTransaction {
-        hash: hash(&payload_bytes).to_vec(),
-        signature: signer.sign(&payload_bytes).to_vec(),
-        payload: payload_bytes,
+        hash: hash(&transaction_payload).to_vec(),
+        signature: signer.sign(&transaction_payload).to_vec(),
+        payload: transaction_payload,
     }
-}
-
-pub(crate) fn sign_payload(signer: &KeyPair, payload: &TransactionPayload) -> SignedTransaction {
-    sign_bytes(signer, to_protobuf_bytes(payload))
 }

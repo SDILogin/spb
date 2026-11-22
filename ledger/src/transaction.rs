@@ -31,16 +31,18 @@ pub(crate) fn parse_transaction(
         return Err(ValidationError::HashMismatch);
     }
 
-    let payload = TransactionPayload::decode(signed_transaction.payload.as_slice())
+    let transaction_payload = TransactionPayload::decode(signed_transaction.payload.as_slice())
         .map_err(|_| ValidationError::MalformedPayload)?;
 
-    let kind = payload.kind.ok_or(ValidationError::MissingKind)?;
+    let kind = transaction_payload
+        .kind
+        .ok_or(ValidationError::MissingKind)?;
 
     if let Kind::Transfer(Transfer { amount: 0, .. }) | Kind::Mint(Mint { amount: 0, .. }) = kind {
         return Err(ValidationError::ZeroAmount);
     }
 
-    let sender = <[u8; 32]>::try_from(payload.sender.as_slice())
+    let sender = <[u8; 32]>::try_from(transaction_payload.sender.as_slice())
         .map_err(|_| ValidationError::InvalidSender)?;
 
     let kind = match kind {
@@ -90,7 +92,7 @@ pub(crate) fn parse_transaction(
 
     Ok(ParsedTransaction {
         sender,
-        nonce: payload.nonce,
+        nonce: transaction_payload.nonce,
         kind,
     })
 }
@@ -103,8 +105,8 @@ fn parse_recipient(recipient: &[u8]) -> Result<[u8; 32], ValidationError> {
 mod tests {
     use super::*;
     use crate::test_support::{
-        account_registration_kind, add_admin_kind, mint_kind, remove_admin_kind, sign_bytes,
-        sign_payload, transfer_kind, valid_payload,
+        account_registration_kind, add_admin_kind, mint_kind, remove_admin_kind,
+        signed_transaction, transfer_kind, valid_payload,
     };
     use crypto::KeyPair;
     use data_model::to_protobuf_bytes;
@@ -113,16 +115,19 @@ mod tests {
     fn valid_transfer() {
         let sender_key = KeyPair::generate();
         let recipient = KeyPair::generate().public_key();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: transfer_kind(recipient.to_vec(), 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Ok(ParsedTransaction {
                 sender: sender_key.public_key(),
-                nonce: payload.nonce,
+                nonce: transaction_payload.nonce,
                 kind: TransactionKind::Transfer {
                     recipient,
                     amount: 100,
@@ -135,16 +140,19 @@ mod tests {
     fn valid_mint() {
         let sender_key = KeyPair::generate();
         let recipient = KeyPair::generate().public_key();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: mint_kind(recipient.to_vec(), 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Ok(ParsedTransaction {
                 sender: sender_key.public_key(),
-                nonce: payload.nonce,
+                nonce: transaction_payload.nonce,
                 kind: TransactionKind::Mint {
                     recipient,
                     amount: 100,
@@ -157,16 +165,19 @@ mod tests {
     fn valid_account_registration() {
         let sender_key = KeyPair::generate();
         let account = KeyPair::generate().public_key();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: account_registration_kind(account.to_vec()),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Ok(ParsedTransaction {
                 sender: sender_key.public_key(),
-                nonce: payload.nonce,
+                nonce: transaction_payload.nonce,
                 kind: TransactionKind::AccountRegistration { account },
             })
         );
@@ -175,13 +186,16 @@ mod tests {
     #[test]
     fn account_registration_with_short_account() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: account_registration_kind(vec![1; 31]),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidAccount)
         );
     }
@@ -189,13 +203,16 @@ mod tests {
     #[test]
     fn account_registration_with_wrong_signer() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: account_registration_kind(KeyPair::generate().public_key().to_vec()),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&KeyPair::generate(), &payload)),
+            parse_transaction(&signed_transaction(
+                &KeyPair::generate(),
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSignature)
         );
     }
@@ -203,24 +220,33 @@ mod tests {
     #[test]
     fn mint_to_sender_is_valid() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: mint_kind(sender_key.public_key().to_vec(), 100),
             ..valid_payload(&sender_key)
         };
 
-        assert!(parse_transaction(&sign_payload(&sender_key, &payload)).is_ok());
+        assert!(
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            ))
+            .is_ok()
+        );
     }
 
     #[test]
     fn mint_with_zero_amount() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: mint_kind(KeyPair::generate().public_key().to_vec(), 0),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::ZeroAmount)
         );
     }
@@ -228,13 +254,16 @@ mod tests {
     #[test]
     fn mint_with_short_recipient() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: mint_kind(vec![1; 31], 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidRecipient)
         );
     }
@@ -242,13 +271,16 @@ mod tests {
     #[test]
     fn missing_kind() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: None,
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::MissingKind)
         );
     }
@@ -256,7 +288,8 @@ mod tests {
     #[test]
     fn hash_mismatch() {
         let sender_key = KeyPair::generate();
-        let mut transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
+        let mut transaction =
+            signed_transaction(&sender_key, to_protobuf_bytes(&valid_payload(&sender_key)));
         transaction.hash = hash(b"some invalid bytes").to_vec();
 
         assert_eq!(
@@ -273,7 +306,7 @@ mod tests {
             kind: transfer_kind(KeyPair::generate().public_key().to_vec(), 200),
             ..original_payload.clone()
         };
-        let mut transaction = sign_payload(&sender_key, &modified_payload);
+        let mut transaction = signed_transaction(&sender_key, to_protobuf_bytes(&modified_payload));
         transaction.signature = sender_key
             .sign(&to_protobuf_bytes(&original_payload))
             .to_vec();
@@ -287,7 +320,8 @@ mod tests {
     #[test]
     fn empty_hash() {
         let sender_key = KeyPair::generate();
-        let mut transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
+        let mut transaction =
+            signed_transaction(&sender_key, to_protobuf_bytes(&valid_payload(&sender_key)));
         transaction.hash = vec![];
 
         assert_eq!(
@@ -299,7 +333,7 @@ mod tests {
     #[test]
     fn invalid_payload_bytes() {
         let sender_key = KeyPair::generate();
-        let transaction = sign_bytes(&sender_key, vec![0xa, 0xb, 0xc]);
+        let transaction = signed_transaction(&sender_key, vec![0xa, 0xb, 0xc]);
 
         assert_eq!(
             parse_transaction(&transaction),
@@ -310,7 +344,7 @@ mod tests {
     #[test]
     fn empty_payload() {
         let sender_key = KeyPair::generate();
-        let transaction = sign_bytes(&sender_key, vec![]);
+        let transaction = signed_transaction(&sender_key, vec![]);
 
         assert_eq!(
             parse_transaction(&transaction),
@@ -321,11 +355,14 @@ mod tests {
     #[test]
     fn invalid_sender_address_too_short() {
         let sender_key = KeyPair::generate();
-        let mut payload = valid_payload(&sender_key);
-        payload.sender.pop();
+        let mut transaction_payload = valid_payload(&sender_key);
+        transaction_payload.sender.pop();
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSender)
         );
     }
@@ -333,11 +370,14 @@ mod tests {
     #[test]
     fn invalid_sender_address_too_long() {
         let sender_key = KeyPair::generate();
-        let mut payload = valid_payload(&sender_key);
-        payload.sender.push(0x1);
+        let mut transaction_payload = valid_payload(&sender_key);
+        transaction_payload.sender.push(0x1);
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSender)
         );
     }
@@ -345,13 +385,16 @@ mod tests {
     #[test]
     fn sender_address_is_empty() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             sender: vec![],
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSender)
         );
     }
@@ -359,11 +402,14 @@ mod tests {
     #[test]
     fn sender_bit_flipped() {
         let sender_key = KeyPair::generate();
-        let mut payload = valid_payload(&sender_key);
-        payload.sender[1] ^= 1;
+        let mut transaction_payload = valid_payload(&sender_key);
+        transaction_payload.sender[1] ^= 1;
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSignature)
         );
     }
@@ -373,13 +419,16 @@ mod tests {
         let sender_key = KeyPair::generate();
         let mut not_on_curve = [0u8; 32];
         not_on_curve[0] = 2;
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             sender: not_on_curve.to_vec(),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSignature)
         );
     }
@@ -387,13 +436,16 @@ mod tests {
     #[test]
     fn invalid_recipient_address() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: transfer_kind(vec![1; 31], 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidRecipient)
         );
     }
@@ -401,13 +453,16 @@ mod tests {
     #[test]
     fn receiver_address_is_longer_than_32_bytes() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: transfer_kind(vec![1; 33], 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidRecipient)
         );
     }
@@ -415,13 +470,16 @@ mod tests {
     #[test]
     fn receiver_address_is_empty() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: transfer_kind(vec![], 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidRecipient)
         );
     }
@@ -429,7 +487,8 @@ mod tests {
     #[test]
     fn signature_with_63_bytes() {
         let sender_key = KeyPair::generate();
-        let mut transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
+        let mut transaction =
+            signed_transaction(&sender_key, to_protobuf_bytes(&valid_payload(&sender_key)));
         transaction.signature.pop();
 
         assert_eq!(
@@ -441,7 +500,8 @@ mod tests {
     #[test]
     fn signature_with_65_bytes() {
         let sender_key = KeyPair::generate();
-        let mut transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
+        let mut transaction =
+            signed_transaction(&sender_key, to_protobuf_bytes(&valid_payload(&sender_key)));
         transaction.signature.push(0x1);
 
         assert_eq!(
@@ -453,7 +513,8 @@ mod tests {
     #[test]
     fn empty_signature() {
         let sender_key = KeyPair::generate();
-        let mut transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
+        let mut transaction =
+            signed_transaction(&sender_key, to_protobuf_bytes(&valid_payload(&sender_key)));
         transaction.signature = vec![];
 
         assert_eq!(
@@ -465,7 +526,8 @@ mod tests {
     #[test]
     fn modified_signature() {
         let sender_key = KeyPair::generate();
-        let mut transaction = sign_payload(&sender_key, &valid_payload(&sender_key));
+        let mut transaction =
+            signed_transaction(&sender_key, to_protobuf_bytes(&valid_payload(&sender_key)));
         transaction.signature[1] ^= 1;
 
         assert_eq!(
@@ -478,7 +540,8 @@ mod tests {
     fn signed_by_wrong_key() {
         let sender_key = KeyPair::generate();
         let another_key = KeyPair::generate();
-        let transaction = sign_payload(&another_key, &valid_payload(&sender_key));
+        let transaction =
+            signed_transaction(&another_key, to_protobuf_bytes(&valid_payload(&sender_key)));
 
         assert_eq!(
             parse_transaction(&transaction),
@@ -489,13 +552,16 @@ mod tests {
     #[test]
     fn amount_is_zero() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: transfer_kind(KeyPair::generate().public_key().to_vec(), 0),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::ZeroAmount)
         );
     }
@@ -503,13 +569,16 @@ mod tests {
     #[test]
     fn sender_is_recipient() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: transfer_kind(sender_key.public_key().to_vec(), 100),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::SenderIsRecipient)
         );
     }
@@ -518,16 +587,19 @@ mod tests {
     fn valid_add_admin() {
         let sender_key = KeyPair::generate();
         let public_key = KeyPair::generate().public_key();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: add_admin_kind(public_key.to_vec()),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Ok(ParsedTransaction {
                 sender: sender_key.public_key(),
-                nonce: payload.nonce,
+                nonce: transaction_payload.nonce,
                 kind: TransactionKind::AddAdmin { public_key },
             })
         );
@@ -537,16 +609,19 @@ mod tests {
     fn valid_remove_admin() {
         let sender_key = KeyPair::generate();
         let public_key = KeyPair::generate().public_key();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: remove_admin_kind(public_key.to_vec()),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Ok(ParsedTransaction {
                 sender: sender_key.public_key(),
-                nonce: payload.nonce,
+                nonce: transaction_payload.nonce,
                 kind: TransactionKind::RemoveAdmin { public_key },
             })
         );
@@ -555,13 +630,16 @@ mod tests {
     #[test]
     fn add_admin_with_short_key() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: add_admin_kind(vec![1; 31]),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidAccount)
         );
     }
@@ -569,13 +647,16 @@ mod tests {
     #[test]
     fn remove_admin_with_long_key() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: remove_admin_kind(vec![1; 33]),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&sender_key, &payload)),
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidAccount)
         );
     }
@@ -583,13 +664,16 @@ mod tests {
     #[test]
     fn add_admin_with_wrong_signer() {
         let sender_key = KeyPair::generate();
-        let payload = TransactionPayload {
+        let transaction_payload = TransactionPayload {
             kind: add_admin_kind(KeyPair::generate().public_key().to_vec()),
             ..valid_payload(&sender_key)
         };
 
         assert_eq!(
-            parse_transaction(&sign_payload(&KeyPair::generate(), &payload)),
+            parse_transaction(&signed_transaction(
+                &KeyPair::generate(),
+                to_protobuf_bytes(&transaction_payload)
+            )),
             Err(ValidationError::InvalidSignature)
         );
     }
