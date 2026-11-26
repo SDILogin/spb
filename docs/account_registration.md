@@ -4,6 +4,7 @@ An account registration adds a new account to the ledger.
 
 An account must be registered before it can send or receive money.
 The genesis registers each admin account. See [genesis.md](genesis.md).
+An `AddAdmin` proposal also registers the new admin account. See [admin.md](admin.md).
 
 ## Payload
 
@@ -25,7 +26,7 @@ The `AccountRegistration` message has one field:
 ## Signature
 
 Sign the registration with the admin key pair.
-The steps are the same as for a mint. See [mint.md](mint.md).
+The steps are the same as for a transfer. See [transfer.md](transfer.md).
 
 ## Result
 

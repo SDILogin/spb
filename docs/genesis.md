@@ -19,6 +19,7 @@ The peer operators agree on the genesis bytes before the network starts.
 
 The ledger makes each key in the list an admin.
 The ledger registers an account for each admin with balance 0 and nonce 0.
+The ledger sets the governance nonce to 0. See [governance.md](governance.md).
 The ledger accepts a block only if the keys in the peer list signed it. See [block.md](block.md).
 A peer key is not an account. A peer cannot send transactions unless its key is also registered.
 The ledger stores the genesis bytes as the first element of the chain.
@@ -31,13 +32,15 @@ A ledger cannot exist without a genesis.
 A chain has only one genesis.
 
 To change the admin list later, see [admin.md](admin.md).
-The peer list cannot change after the genesis.
+To change the peer list later, see [governance.md](governance.md).
 
 ## Errors
 
 | Error | Cause |
 |---|---|
-| `InvalidGenesis` | The bytes are not a valid `Genesis` message, or the peer list is empty. |
-| `InvalidAccount` | An admin public key or a peer public key is not 32 bytes. |
+| `InvalidFormat` | The bytes are not a valid `Genesis` message. |
+| `InvalidAdminKeyFormat` | An admin public key is not 32 bytes. |
+| `InvalidPeerKeyFormat` | A peer public key is not 32 bytes. |
+| `MissedPeers` | The peer list is empty. |
 
 If the genesis is rejected, the ledger is not created.

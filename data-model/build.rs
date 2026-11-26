@@ -4,7 +4,12 @@ fn main() {
     prost_build::Config::new()
         .protoc_executable(protoc)
         .compile_protos(
-            &["proto/iroha/transaction.proto", "proto/iroha/block.proto"],
+            &[
+                "proto/iroha/v1/block.proto",
+                "proto/iroha/v1/genesis.proto",
+                "proto/iroha/transfer/v1/transaction.proto",
+                "proto/iroha/governance/v1/governance.proto",
+            ],
             &["proto"],
         )
         .unwrap();

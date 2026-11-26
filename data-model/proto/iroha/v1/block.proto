@@ -1,13 +1,13 @@
 syntax = "proto3";
 
-package iroha;
+package iroha.v1;
 
-import "iroha/transaction.proto";
+import "iroha/transfer/v1/transaction.proto";
 
 message Block {
     uint64 height = 1;
     bytes previous_block_hash = 2;
-    repeated SignedTransaction transactions = 3;
+    repeated iroha.transfer.v1.SignedTransaction transactions = 3;
 }
 
 message BlockSignature {

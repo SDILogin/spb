@@ -1,8 +1,7 @@
 use crypto::{KeyPair, hash};
-use data_model::iroha::transaction_payload::Kind;
-use data_model::iroha::{
-    AccountRegistration, AddAdmin, Mint, RemoveAdmin, SignedTransaction, TransactionPayload,
-    Transfer,
+use data_model::iroha::transfer::v1::transaction_payload::Kind;
+use data_model::iroha::transfer::v1::{
+    AccountRegistration, SignedTransaction, TransactionPayload, Transfer,
 };
 
 pub(crate) fn valid_payload(sender_key: &KeyPair) -> TransactionPayload {
@@ -18,20 +17,8 @@ pub(crate) fn transfer_kind(recipient: Vec<u8>, amount: u64) -> Option<Kind> {
     Some(Kind::Transfer(Transfer { recipient, amount }))
 }
 
-pub(crate) fn mint_kind(recipient: Vec<u8>, amount: u64) -> Option<Kind> {
-    Some(Kind::Mint(Mint { recipient, amount }))
-}
-
 pub(crate) fn account_registration_kind(account: Vec<u8>) -> Option<Kind> {
     Some(Kind::AccountRegistration(AccountRegistration { account }))
-}
-
-pub(crate) fn add_admin_kind(admin_public_key: Vec<u8>) -> Option<Kind> {
-    Some(Kind::AddAdmin(AddAdmin { admin_public_key }))
-}
-
-pub(crate) fn remove_admin_kind(admin_public_key: Vec<u8>) -> Option<Kind> {
-    Some(Kind::RemoveAdmin(RemoveAdmin { admin_public_key }))
 }
 
 pub(crate) fn signed_transaction(

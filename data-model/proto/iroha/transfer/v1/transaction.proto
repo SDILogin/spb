@@ -1,13 +1,8 @@
 syntax = "proto3";
 
-package iroha;
+package iroha.transfer.v1;
 
 message Transfer {
-    bytes recipient = 1; // 32-bytes public key (ed25519)
-    uint64 amount = 2; // non-negative amount
-}
-
-message Mint {
     bytes recipient = 1; // 32-bytes public key (ed25519)
     uint64 amount = 2; // non-negative amount
 }
@@ -16,30 +11,13 @@ message AccountRegistration {
     bytes account = 1;
 }
 
-message Genesis {
-    uint64 created_at_ms = 1; // unix timestamp in milliseconds
-    repeated bytes admins_public_keys = 2;
-    repeated bytes peers_public_keys = 3;
-}
-
-message AddAdmin {
-    bytes admin_public_key = 1;
-}
-
-message RemoveAdmin {
-    bytes admin_public_key = 1;
-}
-
 message TransactionPayload {
     uint64 created_at_ms = 1; // unix timestamp in milliseconds
     bytes sender = 2; // 32-bytes public key (ed25519)
     uint64 nonce = 3;
     oneof kind {
-        AddAdmin add_admin = 4;
-        RemoveAdmin remove_admin = 5;
-        Transfer transfer = 6;
-        Mint mint = 7;
-        AccountRegistration account_registration = 8;
+        Transfer transfer = 4;
+        AccountRegistration account_registration = 5;
     }
 }
 

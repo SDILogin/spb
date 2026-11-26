@@ -1,0 +1,47 @@
+syntax = "proto3";
+
+package iroha.governance.v1; 
+
+message GovernanceProposalPayload {
+    uint64 created_at_ms = 1; // unix timestamp in milliseconds
+    bytes sender = 2; // 32-bytes public key (ed25519)
+    uint64 nonce = 3;
+    oneof kind {
+        AddAdmin add_admin = 4;
+        RemoveAdmin remove_admin = 5;
+        AddPeer add_peer = 6;
+        RemovePeer remove_peer = 7;
+        Mint mint = 8;
+    }
+}
+
+message Mint {
+    bytes recipient = 1; // 32-bytes public key (ed25519)
+    uint64 amount = 2; // non-negative amount
+}
+
+message AddPeer {
+    bytes peer_public_key = 1;
+}
+
+message RemovePeer {
+    bytes peer_public_key = 1;
+}
+
+message AddAdmin {
+    bytes admin_public_key = 1;
+}
+
+message RemoveAdmin {
+    bytes admin_public_key = 1;
+}
+
+message AdminSignature {
+    bytes public_key = 1;
+    bytes signature = 2;
+}
+
+message SignedGovernanceProposal {
+   bytes payload = 1; // encoded GovernanceProposalPayload 
+   repeated AdminSignature signatures = 2;
+}

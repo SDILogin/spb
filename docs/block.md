@@ -7,7 +7,7 @@ Each block links to the block before it.
 The first element of the chain is the genesis, not a block. See [genesis.md](genesis.md).
 
 Peers sign each block. A peer is an approved node that creates blocks.
-The genesis gives the list of peer public keys.
+The genesis gives the first list of peer public keys. Governance proposals can change it. See [governance.md](governance.md).
 
 ## Signed block
 
@@ -53,14 +53,14 @@ The hash of the genesis is the Blake2b-256 hash of the genesis bytes.
 The ledger accepts a block only if all these rules are true:
 
 1. The block has one or more signatures.
-2. Each signature is from a peer in the genesis list.
+2. Each signature is from a key in the peer list.
 3. Each signature is a valid signature of the `payload` bytes.
 4. More than half of the peers signed the block.
    The ledger counts each peer one time, also if the peer signed two times.
 5. `height` is the last height plus 1.
 6. `previous_block_hash` is the hash of the last block, or of the genesis for the first block.
 7. The block has one or more transactions.
-8. Each transaction is valid. See [transfer.md](transfer.md), [mint.md](mint.md), [account_registration.md](account_registration.md), and [admin.md](admin.md).
+8. Each transaction is valid. See [transfer.md](transfer.md) and [account_registration.md](account_registration.md).
 
 Examples for rule 4:
 
@@ -75,10 +75,10 @@ Examples for rule 4:
 
 The ledger applies the transactions in the order of the list.
 A transaction can use the result of an earlier transaction in the same block.
-For example, an admin can mint to an account, and that account can then transfer the money in one block.
+For example, an admin can register an account, and a transfer to that account can follow in the same block.
 
 If one transaction is rejected, the ledger rejects the full block.
-A rejected block does not change any balance, nonce, admin, height, or hash.
+A rejected block does not change any balance, nonce, height, or hash.
 
 The same transaction two times in one block gets `InvalidNonce`.
 Because of this, the full block is rejected.
@@ -104,6 +104,5 @@ The ledger checks a block in this order and stops at the first error:
 ## Out of scope
 
 - Consensus: the steps that peers use to agree on the next block before they sign it.
-- A change of the peer list after the genesis.
 - A block time. The ledger cannot check a time without rules for peers.
 - Storage of blocks on disk.
