@@ -14,9 +14,13 @@ use prost::Message;
 
 use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
 
+const PROPOSAL_LABEL: &[u8] = b"iroha.governance.v1.GovernanceProposalPayload";
+pub(crate) const TRANSFER_LABEL: &[u8] = b"iroha.transfer.v1.TransactionPayload";
+
 #[derive(Debug, PartialEq)]
 pub enum ProposalValidationError {
     InvalidFormat,
+    InvalidLabel,
     UnsignedProposal,
     NotEnoughVotes,
     InvalidNonce,
@@ -50,6 +54,7 @@ pub enum TransferValidationError {
     EmptyBlock,
     HashMismatch,
     MalformedPayload,
+    InvalidLabel,
     MissingKind,
     ZeroAmount,
     InvalidSender,
@@ -137,6 +142,16 @@ impl Ledger {
             SignedGovernanceProposal::decode(signed_governance_proposal_bytes.as_slice())
                 .map_err(|_| ProposalValidationError::InvalidFormat)?;
 
+        let Ok(proposal_info) =
+            GovernanceProposalPayload::decode(signed_proposal.payload.as_slice())
+        else {
+            return Err(ProposalValidationError::InvalidFormat);
+        };
+
+        if proposal_info.label != PROPOSAL_LABEL {
+            return Err(ProposalValidationError::InvalidLabel);
+        }
+
         if signed_proposal.signatures.is_empty() {
             return Err(ProposalValidationError::UnsignedProposal);
         }
@@ -168,12 +183,6 @@ impl Ledger {
         let quorum = number_of_admins / 2 + 1;
         let number_of_valid_votes = votes.len();
         if number_of_valid_votes >= quorum {
-            let Ok(proposal_info) =
-                GovernanceProposalPayload::decode(signed_proposal.payload.as_slice())
-            else {
-                return Err(ProposalValidationError::InvalidFormat);
-            };
-
             if proposal_info.nonce != self.governance_nonce + 1 {
                 return Err(ProposalValidationError::InvalidNonce);
             };
@@ -542,6 +551,7 @@ mod tests {
 
     fn governance_proposal_payload_bytes(nonce: u64, kind: Kind) -> Vec<u8> {
         GovernanceProposalPayload {
+            label: PROPOSAL_LABEL.to_vec(),
             created_at_ms: 100_000_000,
             sender: vec![],
             nonce,
@@ -858,6 +868,51 @@ mod tests {
         assert_eq!(
             transfer(&mut ledger, &peer_key, &admin_key, &admin_key, 10, 1),
             Err(TransferValidationError::SenderIsRecipient)
+        );
+    }
+
+    #[test]
+    fn signed_transfer_is_not_a_proposal() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let recipient_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[(&recipient_key, 0)], &[&admin_key], &peer_key);
+        let transaction_payload = TransactionPayload {
+            nonce: ledger.governance_nonce + 1,
+            kind: transfer_kind(recipient_key.public_key().to_vec(), 10),
+            ..valid_payload(&admin_key)
+        };
+
+        assert_eq!(
+            ledger.process_proposal(signed_proposal_bytes(
+                to_protobuf_bytes(&transaction_payload),
+                &[&admin_key]
+            )),
+            Err(ProposalValidationError::InvalidLabel)
+        );
+        assert!(!ledger.admins_pub_keys.contains(&recipient_key.public_key()));
+    }
+
+    #[test]
+    fn signed_proposal_is_not_a_transaction() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
+        let proposal_payload = governance_proposal_payload_bytes(
+            1,
+            Kind::Mint(Mint {
+                recipient: admin_key.public_key().to_vec(),
+                amount: 10,
+            }),
+        );
+
+        assert_eq!(
+            apply_in_next_block(
+                &mut ledger,
+                &peer_key,
+                signed_transaction(&admin_key, proposal_payload)
+            ),
+            Err(TransferValidationError::InvalidLabel)
         );
     }
 

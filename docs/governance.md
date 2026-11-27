@@ -14,6 +14,7 @@ from the `iroha.governance.v1` package:
 
 | Field | Value |
 |---|---|
+| `label` | The bytes of the text `iroha.governance.v1.GovernanceProposalPayload`. |
 | `created_at_ms` | The Unix time in milliseconds. |
 | `sender` | Not used by the ledger. |
 | `nonce` | The last governance nonce plus 1. |
@@ -24,6 +25,19 @@ For each kind, see:
 - `AddAdmin` and `RemoveAdmin`: [admin.md](admin.md).
 - `Mint`: [mint.md](mint.md).
 - `AddPeer` and `RemovePeer`: the section [Peers](#peers) below.
+
+## Label
+
+An admin key signs proposals and also transactions.
+Protobuf bytes do not contain the message name.
+Without a label, the bytes of a signed transaction can also decode as a proposal.
+
+For example, a signed transfer from an admin to Bob decodes as `AddAdmin` for Bob.
+Bob can then send the transfer bytes and the admin signature as a proposal.
+
+The `label` field stops this.
+A transaction has the label `iroha.transfer.v1.TransactionPayload`.
+The ledger rejects a proposal with any other label, also an empty label.
 
 ## Signatures
 
@@ -87,9 +101,10 @@ The ledger checks a proposal in this order and stops at the first error:
 | Error | Cause |
 |---|---|
 | `InvalidFormat` | The bytes are not a valid `SignedGovernanceProposal` message. |
+| `InvalidFormat` | The `payload` bytes are not a valid `GovernanceProposalPayload` message. |
+| `InvalidLabel` | The label is not `iroha.governance.v1.GovernanceProposalPayload`. |
 | `UnsignedProposal` | The proposal has no signatures. |
 | `NotEnoughVotes` | Half of the admins or fewer signed the proposal. |
-| `InvalidFormat` | The `payload` bytes are not a valid `GovernanceProposalPayload` message. |
 | `InvalidNonce` | The nonce is not the last governance nonce plus 1. |
 | `MissingKind` | The payload has no kind message. |
 | A kind error | See [admin.md](admin.md), [mint.md](mint.md), and the errors below. |

@@ -12,12 +12,13 @@ message AccountRegistration {
 }
 
 message TransactionPayload {
-    uint64 created_at_ms = 1; // unix timestamp in milliseconds
-    bytes sender = 2; // 32-bytes public key (ed25519)
-    uint64 nonce = 3;
+    bytes label = 1; // iroha.transfer.v1.TransactionPayload  
+    uint64 created_at_ms = 2; // unix timestamp in milliseconds
+    bytes sender = 3; // 32-bytes public key (ed25519)
+    uint64 nonce = 4;
     oneof kind {
-        Transfer transfer = 4;
-        AccountRegistration account_registration = 5;
+        Transfer transfer = 5;
+        AccountRegistration account_registration = 6;
     }
 }
 

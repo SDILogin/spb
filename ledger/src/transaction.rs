@@ -5,7 +5,7 @@ use data_model::iroha::transfer::v1::{
 };
 use prost::Message;
 
-use crate::TransferValidationError;
+use crate::{TRANSFER_LABEL, TransferValidationError};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum TransactionKind {
@@ -29,6 +29,10 @@ pub(crate) fn parse_transaction(
 
     let transaction_payload = TransactionPayload::decode(signed_transaction.payload.as_slice())
         .map_err(|_| TransferValidationError::MalformedPayload)?;
+
+    if transaction_payload.label != TRANSFER_LABEL {
+        return Err(TransferValidationError::InvalidLabel);
+    }
 
     let kind = transaction_payload
         .kind
@@ -245,7 +249,24 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::MissingKind)
+            Err(TransferValidationError::InvalidLabel)
+        );
+    }
+
+    #[test]
+    fn wrong_label() {
+        let sender_key = KeyPair::generate();
+        let transaction_payload = TransactionPayload {
+            label: b"iroha.governance.v1.GovernanceProposalPayload".to_vec(),
+            ..valid_payload(&sender_key)
+        };
+
+        assert_eq!(
+            parse_transaction(&signed_transaction(
+                &sender_key,
+                to_protobuf_bytes(&transaction_payload)
+            )),
+            Err(TransferValidationError::InvalidLabel)
         );
     }
 

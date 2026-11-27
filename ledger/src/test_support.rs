@@ -1,3 +1,4 @@
+use crate::TRANSFER_LABEL;
 use crypto::{KeyPair, hash};
 use data_model::iroha::transfer::v1::transaction_payload::Kind;
 use data_model::iroha::transfer::v1::{
@@ -6,6 +7,7 @@ use data_model::iroha::transfer::v1::{
 
 pub(crate) fn valid_payload(sender_key: &KeyPair) -> TransactionPayload {
     TransactionPayload {
+        label: TRANSFER_LABEL.to_vec(),
         created_at_ms: 100_000_000,
         sender: sender_key.public_key().to_vec(),
         nonce: 1,

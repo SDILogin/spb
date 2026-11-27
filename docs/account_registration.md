@@ -12,6 +12,7 @@ Use a `TransactionPayload` with the `AccountRegistration` kind:
 
 | Field | Value |
 |---|---|
+| `label` | The bytes of the text `iroha.transfer.v1.TransactionPayload`. |
 | `sender` | The admin public key (32 bytes). |
 | `nonce` | The last nonce of the admin plus 1. |
 | `created_at_ms` | The Unix time in milliseconds. |
@@ -37,6 +38,7 @@ The ledger stores the new nonce of the admin.
 
 | Error | Cause |
 |---|---|
+| `InvalidLabel` | The label is not `iroha.transfer.v1.TransactionPayload`. |
 | `MissingKind` | The payload has no kind message. |
 | `InvalidSender` | The sender is not 32 bytes, or the sender is not registered. |
 | `InvalidAccount` | The new account is not 32 bytes. |
