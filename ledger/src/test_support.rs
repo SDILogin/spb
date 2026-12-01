@@ -1,5 +1,6 @@
 use crate::governance::PROPOSAL_LABEL;
-use crate::{BlockApplyResult, BlockError, Ledger, TRANSFER_LABEL};
+use crate::transaction::TRANSFER_LABEL;
+use crate::{BlockApplyResult, BlockError, Ledger};
 use crypto::{KeyPair, hash};
 use data_model::spb::governance::v1::governance_proposal_payload::Kind as ProposalKind;
 use data_model::spb::governance::v1::{

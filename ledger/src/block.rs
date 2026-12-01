@@ -111,6 +111,7 @@ mod tests {
     use crate::test_support::*;
     use crate::*;
     use crypto::KeyPair;
+    use data_model::spb::v1::SignedTransactionList;
 
     #[test]
     fn new_ledger_has_height_zero() {
