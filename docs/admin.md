@@ -22,21 +22,21 @@ The two messages have the same field:
 
 The ledger adds the key to the admin list.
 The key does not need an account before the proposal.
-If the key has no account, the ledger registers an account with balance 0 and nonce 0.
-If the key has an account, its balance and its nonce do not change.
+If the key has no account, the ledger registers an account with balance 0 and account nonce 0.
+If the key has an account, its balance and its account nonce do not change.
 
 After the change, the new admin counts in the votes for the next proposal.
 
 ## Remove an admin
 
 The ledger removes the key from the admin list.
-The account stays registered. Its balance and its nonce do not change.
+The account stays registered. Its balance and its account nonce do not change.
 The account can still send and receive transfers.
 
-The admins can remove any admin, also an admin that signed the proposal.
+The admins can remove any admin, even an admin that signed the proposal.
 
 **The ledger does not protect the last admin.**
-If the last admin is removed, the admin list is empty.
+If the admins remove the last admin, the admin list is empty.
 Then no proposal can get enough votes, and no account can be registered.
 The ledger has no way to repair this.
 Transfers between registered accounts continue to work.
@@ -49,5 +49,7 @@ Transfers between registered accounts continue to work.
 | `AdminAlreadyExists` | For `AddAdmin`: the key is already an admin. |
 | `NotAdmin` | For `RemoveAdmin`: the key is not an admin. |
 
+These errors are change errors. The ledger stores the block and the new governance nonce.
+The ledger returns `Ok(ProposalFailed(error))`. The admin list does not change.
+
 For the general proposal errors, see [governance.md](governance.md).
-A rejected proposal does not change the admin list or the governance nonce.

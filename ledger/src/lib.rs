@@ -7,18 +7,23 @@ use std::collections::{HashMap, HashSet};
 
 use crypto::{hash, verify_signature};
 use data_model::iroha::governance::v1::governance_proposal_payload::Kind;
-use data_model::iroha::governance::v1::{GovernanceProposalPayload, SignedGovernanceProposal};
+use data_model::iroha::governance::v1::{
+    AddAdmin, AddPeer, GovernanceProposalPayload, Mint, RemoveAdmin, RemovePeer,
+    SignedGovernanceProposal,
+};
 use data_model::iroha::transfer::v1::SignedTransaction;
-use data_model::iroha::v1::{Block, Genesis, SignedBlock};
+use data_model::iroha::v1::block::Content;
+use data_model::iroha::v1::{Block, Genesis, SignedBlock, SignedTransactionList};
 use prost::Message;
 
 use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
+
 
 const PROPOSAL_LABEL: &[u8] = b"iroha.governance.v1.GovernanceProposalPayload";
 pub(crate) const TRANSFER_LABEL: &[u8] = b"iroha.transfer.v1.TransactionPayload";
 
 #[derive(Debug, PartialEq)]
-pub enum ProposalValidationError {
+pub enum ProposalError {
     InvalidFormat,
     InvalidLabel,
     UnsignedProposal,
@@ -38,7 +43,7 @@ pub enum ProposalValidationError {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum GenesisValidationError {
+pub enum GenesisError {
     InvalidFormat,
     InvalidAdminKeyFormat,
     InvalidPeerKeyFormat,
@@ -46,12 +51,34 @@ pub enum GenesisValidationError {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum TransferValidationError {
+pub enum BlockError {
+    InvalidFormat,
     UnsignedBlock,
+    InvalidPeerKey,
     NotPeerSignature,
+    InvalidSignature,
     NotEnoughSignatures,
-    InvalidBlock,
+    InvalidHeight,
+    InvalidPreviousHash,
     EmptyBlock,
+    Transaction(TransactionError),
+    Proposal(ProposalError),
+}
+
+impl From<TransactionError> for BlockError {
+    fn from(error: TransactionError) -> Self {
+        BlockError::Transaction(error)
+    }
+}
+
+impl From<ProposalError> for BlockError {
+    fn from(error: ProposalError) -> Self {
+        BlockError::Proposal(error)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TransactionError {
     HashMismatch,
     MalformedPayload,
     InvalidLabel,
@@ -67,8 +94,12 @@ pub enum TransferValidationError {
     NotAdmin,
     InsufficientBalance,
     BalanceOverflow,
-    InvalidHeight,
-    InvalidPreviousHash,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum BlockApplyResult {
+    Applied,
+    ProposalFailed(ProposalError),
 }
 
 #[derive(Clone, Default)]
@@ -87,13 +118,12 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    pub fn with_genesis(genesis_bytes: &[u8]) -> Result<Ledger, GenesisValidationError> {
-        let genesis =
-            Genesis::decode(genesis_bytes).map_err(|_| GenesisValidationError::InvalidFormat)?;
+    pub fn with_genesis(genesis_bytes: &[u8]) -> Result<Ledger, GenesisError> {
+        let genesis = Genesis::decode(genesis_bytes).map_err(|_| GenesisError::InvalidFormat)?;
         let mut admins_pub_keys: HashSet<[u8; 32]> = HashSet::new();
         for admin_public_key in genesis.admins_public_keys {
             let admin_public_key: [u8; 32] = <[u8; 32]>::try_from(admin_public_key.as_slice())
-                .map_err(|_| GenesisValidationError::InvalidAdminKeyFormat)?;
+                .map_err(|_| GenesisError::InvalidAdminKeyFormat)?;
 
             admins_pub_keys.insert(admin_public_key);
         }
@@ -101,13 +131,13 @@ impl Ledger {
         let mut peers_pub_keys: HashSet<[u8; 32]> = HashSet::new();
         for peer_pub_key in genesis.peers_public_keys {
             let peer_pub_key: [u8; 32] = <[u8; 32]>::try_from(peer_pub_key.as_slice())
-                .map_err(|_| GenesisValidationError::InvalidPeerKeyFormat)?;
+                .map_err(|_| GenesisError::InvalidPeerKeyFormat)?;
 
             peers_pub_keys.insert(peer_pub_key);
         }
 
         if peers_pub_keys.is_empty() {
-            return Err(GenesisValidationError::MissedPeers);
+            return Err(GenesisError::MissedPeers);
         }
 
         let ledger = Ledger {
@@ -134,198 +164,123 @@ impl Ledger {
             .map_or(0, |state| state.balance)
     }
 
-    pub fn process_proposal(
-        &mut self,
-        signed_governance_proposal_bytes: Vec<u8>,
-    ) -> Result<(), ProposalValidationError> {
-        let signed_proposal: SignedGovernanceProposal =
-            SignedGovernanceProposal::decode(signed_governance_proposal_bytes.as_slice())
-                .map_err(|_| ProposalValidationError::InvalidFormat)?;
-
-        let Ok(proposal_info) =
-            GovernanceProposalPayload::decode(signed_proposal.payload.as_slice())
+    fn add_admin_or_err(&mut self, add_admin: &AddAdmin) -> Result<(), ProposalError> {
+        let Ok(new_admin_public_key) = <[u8; 32]>::try_from(add_admin.admin_public_key.as_slice())
         else {
-            return Err(ProposalValidationError::InvalidFormat);
+            return Err(ProposalError::InvalidAdminKey);
         };
+        if !self.admins_pub_keys.insert(new_admin_public_key) {
+            return Err(ProposalError::AdminAlreadyExists);
+        }
+        self.account_id_to_account
+            .entry(new_admin_public_key)
+            .or_default();
 
-        if proposal_info.label != PROPOSAL_LABEL {
-            return Err(ProposalValidationError::InvalidLabel);
+        Ok(())
+    }
+
+    fn remove_admin_or_err(&mut self, remove_admin: &RemoveAdmin) -> Result<(), ProposalError> {
+        let Ok(public_key) = <[u8; 32]>::try_from(remove_admin.admin_public_key.as_slice()) else {
+            return Err(ProposalError::InvalidAdminKey);
+        };
+        if !self.admins_pub_keys.remove(&public_key) {
+            return Err(ProposalError::NotAdmin);
         }
 
-        if signed_proposal.signatures.is_empty() {
-            return Err(ProposalValidationError::UnsignedProposal);
+        Ok(())
+    }
+
+    fn add_peer_or_err(&mut self, add_peer: &AddPeer) -> Result<(), ProposalError> {
+        let Ok(peer_public_key) = <[u8; 32]>::try_from(add_peer.peer_public_key.as_slice()) else {
+            return Err(ProposalError::InvalidPeerKey);
+        };
+        if !self.peers_pub_keys.insert(peer_public_key) {
+            return Err(ProposalError::PeerAlreadyExists);
         }
 
-        let mut votes: HashSet<[u8; 32]> = HashSet::new();
-        for admin_signature in signed_proposal.signatures {
-            let Ok(ed25519_public_key) =
-                <[u8; 32]>::try_from(admin_signature.public_key.as_slice())
-            else {
-                continue;
-            };
-            if votes.contains(&ed25519_public_key) {
-                continue;
-            }
-            if !self.admins_pub_keys.contains(&ed25519_public_key) {
-                continue;
-            }
-            let message = &signed_proposal.payload;
-            let Ok(signature) = <[u8; 64]>::try_from(admin_signature.signature.as_slice()) else {
-                continue;
-            };
-            let valid = verify_signature(&ed25519_public_key, message, &signature);
-            if valid {
-                votes.insert(ed25519_public_key);
-            }
+        Ok(())
+    }
+
+    fn remove_peer_or_err(&mut self, remove_peer: &RemovePeer) -> Result<(), ProposalError> {
+        let Ok(peer_public_key) = <[u8; 32]>::try_from(remove_peer.peer_public_key.as_slice())
+        else {
+            return Err(ProposalError::InvalidPeerKey);
+        };
+        if !self.peers_pub_keys.contains(&peer_public_key) {
+            return Err(ProposalError::NotPeer);
         }
-
-        let number_of_admins = self.admins_pub_keys.len();
-        let quorum = number_of_admins / 2 + 1;
-        let number_of_valid_votes = votes.len();
-        if number_of_valid_votes >= quorum {
-            if proposal_info.nonce != self.governance_nonce + 1 {
-                return Err(ProposalValidationError::InvalidNonce);
-            };
-
-            let Some(kind) = proposal_info.kind else {
-                return Err(ProposalValidationError::MissingKind);
-            };
-
-            match kind {
-                Kind::AddAdmin(add_admin) => {
-                    let Ok(new_admin_public_key) = <[u8; 32]>::try_from(add_admin.admin_public_key)
-                    else {
-                        return Err(ProposalValidationError::InvalidAdminKey);
-                    };
-                    if !self.admins_pub_keys.insert(new_admin_public_key) {
-                        return Err(ProposalValidationError::AdminAlreadyExists);
-                    }
-                    self.account_id_to_account
-                        .entry(new_admin_public_key)
-                        .or_default();
-                }
-                Kind::RemoveAdmin(remove_admin) => {
-                    let Ok(public_key) = <[u8; 32]>::try_from(remove_admin.admin_public_key) else {
-                        return Err(ProposalValidationError::InvalidAdminKey);
-                    };
-                    if !self.admins_pub_keys.remove(&public_key) {
-                        return Err(ProposalValidationError::NotAdmin);
-                    }
-                }
-                Kind::AddPeer(add_peer) => {
-                    let Ok(peer_public_key) = <[u8; 32]>::try_from(add_peer.peer_public_key) else {
-                        return Err(ProposalValidationError::InvalidPeerKey);
-                    };
-                    if !self.peers_pub_keys.insert(peer_public_key) {
-                        return Err(ProposalValidationError::PeerAlreadyExists);
-                    }
-                }
-                Kind::RemovePeer(remove_peer) => {
-                    let Ok(peer_public_key) = <[u8; 32]>::try_from(remove_peer.peer_public_key)
-                    else {
-                        return Err(ProposalValidationError::InvalidPeerKey);
-                    };
-                    if !self.peers_pub_keys.contains(&peer_public_key) {
-                        return Err(ProposalValidationError::NotPeer);
-                    }
-                    if self.peers_pub_keys.len() == 1 {
-                        return Err(ProposalValidationError::LastPeer);
-                    }
-                    self.peers_pub_keys.remove(&peer_public_key);
-                }
-                Kind::Mint(mint) => {
-                    let Ok(recipient_pub_key) = <[u8; 32]>::try_from(mint.recipient.as_slice())
-                    else {
-                        return Err(ProposalValidationError::InvalidRecipient);
-                    };
-                    if mint.amount == 0 {
-                        return Err(ProposalValidationError::ZeroAmount);
-                    }
-                    let Some(account_state) =
-                        self.account_id_to_account.get_mut(&recipient_pub_key)
-                    else {
-                        return Err(ProposalValidationError::InvalidRecipient);
-                    };
-                    let Some(new_balance) = account_state.balance.checked_add(mint.amount) else {
-                        return Err(ProposalValidationError::BalanceOverflow);
-                    };
-                    account_state.balance = new_balance;
-                }
-            };
-
-            self.governance_nonce = proposal_info.nonce;
-            Ok(())
-        } else {
-            Err(ProposalValidationError::NotEnoughVotes)
+        if self.peers_pub_keys.len() == 1 {
+            return Err(ProposalError::LastPeer);
         }
+        self.peers_pub_keys.remove(&peer_public_key);
+
+        Ok(())
+    }
+
+    fn mint_or_err(&mut self, mint: Mint) -> Result<(), ProposalError> {
+        let Ok(recipient_pub_key) = <[u8; 32]>::try_from(mint.recipient.as_slice()) else {
+            return Err(ProposalError::InvalidRecipient);
+        };
+        if mint.amount == 0 {
+            return Err(ProposalError::ZeroAmount);
+        }
+        let Some(account_state) = self.account_id_to_account.get_mut(&recipient_pub_key) else {
+            return Err(ProposalError::InvalidRecipient);
+        };
+        let Some(new_balance) = account_state.balance.checked_add(mint.amount) else {
+            return Err(ProposalError::BalanceOverflow);
+        };
+        account_state.balance = new_balance;
+
+        Ok(())
     }
 
     pub fn apply_block(
         &mut self,
         signed_block_bytes: Vec<u8>,
-    ) -> Result<(), TransferValidationError> {
-        let signed_block = SignedBlock::decode(signed_block_bytes.as_slice())
-            .map_err(|_| TransferValidationError::InvalidBlock)?;
+    ) -> Result<BlockApplyResult, BlockError> {
+        let signed_block = signed_block_or_err(&signed_block_bytes, &self.peers_pub_keys)?;
+        let content = content_or_err(&signed_block, self.height(), &self.last_block_hash)?;
 
-        if signed_block.signatures.is_empty() {
-            return Err(TransferValidationError::UnsignedBlock);
-        }
+        match content {
+            Content::SignedTransactionList(signed_transaction_list) => {
+                self.account_id_to_account = apply_transfers_or_err(
+                    &signed_transaction_list,
+                    &self.account_id_to_account,
+                    &self.admins_pub_keys,
+                )?;
 
-        let mut valid_signers_pub_keys: HashSet<[u8; 32]> = HashSet::new();
-        for signature_info in signed_block.signatures {
-            let peer_pub_key: [u8; 32] = <[u8; 32]>::try_from(signature_info.public_key.as_slice())
-                .map_err(|_| TransferValidationError::InvalidAccount)?;
-
-            if !self.peers_pub_keys.contains(&peer_pub_key) {
-                return Err(TransferValidationError::NotPeerSignature);
+                self.blocks.push(signed_block_bytes);
+                self.last_block_hash = hash(&signed_block.payload);
+                Ok(BlockApplyResult::Applied)
             }
 
-            let signature: [u8; 64] = <[u8; 64]>::try_from(signature_info.signature.as_slice())
-                .map_err(|_| TransferValidationError::InvalidSignature)?;
+            Content::SignedGovernanceProposal(signed_governance_proposal) => {
+                let proposal_kind = proposal_kind_or_err(
+                    &signed_governance_proposal,
+                    self.governance_nonce,
+                    &self.admins_pub_keys,
+                )?;
 
-            let valid = verify_signature(&peer_pub_key, &signed_block.payload, &signature);
+                self.governance_nonce += 1;
 
-            if !valid {
-                return Err(TransferValidationError::InvalidSignature);
+                let proposal_result = match proposal_kind {
+                    Kind::AddAdmin(add_admin) => self.add_admin_or_err(&add_admin),
+                    Kind::RemoveAdmin(remove_admin) => self.remove_admin_or_err(&remove_admin),
+                    Kind::AddPeer(add_peer) => self.add_peer_or_err(&add_peer),
+                    Kind::RemovePeer(remove_peer) => self.remove_peer_or_err(&remove_peer),
+                    Kind::Mint(mint) => self.mint_or_err(mint),
+                };
+
+                self.blocks.push(signed_block_bytes);
+                self.last_block_hash = hash(&signed_block.payload);
+
+                match proposal_result {
+                    Ok(()) => Ok(BlockApplyResult::Applied),
+                    Err(error) => Ok(BlockApplyResult::ProposalFailed(error)),
+                }
             }
-
-            valid_signers_pub_keys.insert(peer_pub_key);
         }
-
-        let number_of_peers: usize = self.peers_pub_keys.len();
-        let min_number_of_signatures: usize = number_of_peers / 2 + 1;
-        let number_of_signatures: usize = valid_signers_pub_keys.len();
-        if number_of_signatures < min_number_of_signatures {
-            return Err(TransferValidationError::NotEnoughSignatures);
-        }
-
-        let block = Block::decode(signed_block.payload.as_slice())
-            .map_err(|_| TransferValidationError::InvalidBlock)?;
-
-        if block.transactions.is_empty() {
-            return Err(TransferValidationError::EmptyBlock);
-        }
-
-        if block.height != self.height() + 1 {
-            return Err(TransferValidationError::InvalidHeight);
-        }
-
-        if block.previous_block_hash != self.last_block_hash {
-            return Err(TransferValidationError::InvalidPreviousHash);
-        }
-
-        let mut ledger_snapshot = LedgerSnapshot {
-            account_id_to_account: self.account_id_to_account.clone(),
-        };
-        for transaction in block.transactions {
-            ledger_snapshot =
-                apply_transaction(&ledger_snapshot, &transaction, &self.admins_pub_keys)?;
-        }
-
-        self.account_id_to_account = ledger_snapshot.account_id_to_account;
-        self.blocks.push(signed_block_bytes);
-        self.last_block_hash = hash(&signed_block.payload);
-        Ok(())
     }
 }
 
@@ -337,7 +292,7 @@ fn apply_transaction(
     ledger_snapshot: &LedgerSnapshot,
     signed_transaction: &SignedTransaction,
     admins_pub_keys: &HashSet<[u8; 32]>,
-) -> Result<LedgerSnapshot, TransferValidationError> {
+) -> Result<LedgerSnapshot, TransactionError> {
     let ParsedTransaction {
         sender,
         nonce,
@@ -346,15 +301,15 @@ fn apply_transaction(
 
     let needs_admin = !matches!(kind, TransactionKind::Transfer { .. });
     if needs_admin && !admins_pub_keys.contains(&sender) {
-        return Err(TransferValidationError::NotAdmin);
+        return Err(TransactionError::NotAdmin);
     }
 
     let mut account_id_to_account_after_transaction = ledger_snapshot.account_id_to_account.clone();
     let sender_account = account_id_to_account_after_transaction
         .get_mut(&sender)
-        .ok_or(TransferValidationError::InvalidSender)?;
+        .ok_or(TransactionError::InvalidSender)?;
     if sender_account.nonce.checked_add(1) != Some(nonce) {
-        return Err(TransferValidationError::InvalidNonce);
+        return Err(TransactionError::InvalidNonce);
     }
     sender_account.nonce = nonce;
 
@@ -363,7 +318,7 @@ fn apply_transaction(
             sender_account.balance = sender_account
                 .balance
                 .checked_sub(amount)
-                .ok_or(TransferValidationError::InsufficientBalance)?;
+                .ok_or(TransactionError::InsufficientBalance)?;
             credit(
                 &mut account_id_to_account_after_transaction,
                 &recipient,
@@ -372,7 +327,7 @@ fn apply_transaction(
         }
         TransactionKind::AccountRegistration { account } => {
             if account_id_to_account_after_transaction.contains_key(&account) {
-                return Err(TransferValidationError::AccountAlreadyRegistered);
+                return Err(TransactionError::AccountAlreadyRegistered);
             }
             account_id_to_account_after_transaction.insert(account, AccountState::default());
         }
@@ -388,15 +343,159 @@ fn credit(
     account_id_to_account: &mut HashMap<[u8; 32], AccountState>,
     recipient: &[u8; 32],
     amount: u64,
-) -> Result<(), TransferValidationError> {
+) -> Result<(), TransactionError> {
     let recipient_account = account_id_to_account
         .get_mut(recipient)
-        .ok_or(TransferValidationError::InvalidRecipient)?;
+        .ok_or(TransactionError::InvalidRecipient)?;
     recipient_account.balance = recipient_account
         .balance
         .checked_add(amount)
-        .ok_or(TransferValidationError::BalanceOverflow)?;
+        .ok_or(TransactionError::BalanceOverflow)?;
     Ok(())
+}
+
+fn signed_block_or_err(
+    signed_block_bytes: &[u8],
+    peers_pub_keys: &HashSet<[u8; 32]>,
+) -> Result<SignedBlock, BlockError> {
+    let signed_block =
+        SignedBlock::decode(signed_block_bytes).map_err(|_| BlockError::InvalidFormat)?;
+
+    if signed_block.signatures.is_empty() {
+        return Err(BlockError::UnsignedBlock);
+    }
+
+    let mut valid_signers_pub_keys: HashSet<[u8; 32]> = HashSet::new();
+    for signature_info in &signed_block.signatures {
+        let peer_pub_key: [u8; 32] = <[u8; 32]>::try_from(signature_info.public_key.as_slice())
+            .map_err(|_| BlockError::InvalidPeerKey)?;
+
+        if !peers_pub_keys.contains(&peer_pub_key) {
+            return Err(BlockError::NotPeerSignature);
+        }
+
+        let signature: [u8; 64] = <[u8; 64]>::try_from(signature_info.signature.as_slice())
+            .map_err(|_| BlockError::InvalidSignature)?;
+
+        let valid = verify_signature(&peer_pub_key, &signed_block.payload, &signature);
+
+        if !valid {
+            return Err(BlockError::InvalidSignature);
+        }
+
+        valid_signers_pub_keys.insert(peer_pub_key);
+    }
+
+    let number_of_peers: usize = peers_pub_keys.len();
+    let min_number_of_signatures: usize = number_of_peers / 2 + 1;
+    let number_of_signatures: usize = valid_signers_pub_keys.len();
+    if number_of_signatures < min_number_of_signatures {
+        return Err(BlockError::NotEnoughSignatures);
+    }
+
+    Ok(signed_block)
+}
+
+fn content_or_err(
+    signed_block: &SignedBlock,
+    ledger_current_height: u64,
+    last_block_hash: &[u8; 32],
+) -> Result<Content, BlockError> {
+    let block =
+        Block::decode(signed_block.payload.as_slice()).map_err(|_| BlockError::InvalidFormat)?;
+
+    if block.height != ledger_current_height + 1 {
+        return Err(BlockError::InvalidHeight);
+    }
+
+    if block.previous_block_hash != last_block_hash {
+        return Err(BlockError::InvalidPreviousHash);
+    }
+
+    let Some(content) = block.content else {
+        return Err(BlockError::EmptyBlock);
+    };
+
+    Ok(content)
+}
+
+fn apply_transfers_or_err(
+    signed_transaction_list: &SignedTransactionList,
+    account_id_to_account: &HashMap<[u8; 32], AccountState>,
+    admins_pub_keys: &HashSet<[u8; 32]>,
+) -> Result<HashMap<[u8; 32], AccountState>, BlockError> {
+    let signed_transactions = &signed_transaction_list.transactions;
+    if signed_transactions.is_empty() {
+        return Err(BlockError::EmptyBlock);
+    }
+
+    let mut ledger_snapshot = LedgerSnapshot {
+        account_id_to_account: account_id_to_account.clone(),
+    };
+    for signed_transaction in signed_transactions {
+        ledger_snapshot = apply_transaction(&ledger_snapshot, signed_transaction, admins_pub_keys)?;
+    }
+
+    Ok(ledger_snapshot.account_id_to_account)
+}
+
+fn proposal_kind_or_err(
+    signed_governance_proposal: &SignedGovernanceProposal,
+    ledger_current_governance_nonce: u64,
+    admins_pub_keys: &HashSet<[u8; 32]>,
+) -> Result<Kind, ProposalError> {
+    let Ok(governance_proposal_payload) =
+        GovernanceProposalPayload::decode(signed_governance_proposal.payload.as_slice())
+    else {
+        return Err(ProposalError::InvalidFormat);
+    };
+
+    if governance_proposal_payload.label != PROPOSAL_LABEL {
+        return Err(ProposalError::InvalidLabel);
+    }
+
+    if governance_proposal_payload.nonce != ledger_current_governance_nonce + 1 {
+        return Err(ProposalError::InvalidNonce);
+    };
+
+    if signed_governance_proposal.signatures.is_empty() {
+        return Err(ProposalError::UnsignedProposal);
+    }
+
+    let mut votes: HashSet<[u8; 32]> = HashSet::new();
+    for admin_signature in &signed_governance_proposal.signatures {
+        let Ok(ed25519_public_key) = <[u8; 32]>::try_from(admin_signature.public_key.as_slice())
+        else {
+            continue;
+        };
+        if votes.contains(&ed25519_public_key) {
+            continue;
+        }
+        if !admins_pub_keys.contains(&ed25519_public_key) {
+            continue;
+        }
+        let message = &signed_governance_proposal.payload;
+        let Ok(signature) = <[u8; 64]>::try_from(admin_signature.signature.as_slice()) else {
+            continue;
+        };
+        let valid = verify_signature(&ed25519_public_key, message, &signature);
+        if valid {
+            votes.insert(ed25519_public_key);
+        }
+    }
+
+    let number_of_admins = admins_pub_keys.len();
+    let quorum = number_of_admins / 2 + 1;
+    let number_of_valid_votes = votes.len();
+    if number_of_valid_votes < quorum {
+        return Err(ProposalError::NotEnoughVotes);
+    }
+
+    let Some(kind) = governance_proposal_payload.kind else {
+        return Err(ProposalError::MissingKind);
+    };
+
+    Ok(kind)
 }
 
 #[cfg(test)]
@@ -433,7 +532,9 @@ mod tests {
         Block {
             height,
             previous_block_hash: ledger.last_block_hash.to_vec(),
-            transactions: vec![transaction],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![transaction],
+            })),
         }
     }
 
@@ -441,7 +542,7 @@ mod tests {
         ledger: &mut Ledger,
         peer_key: &KeyPair,
         transaction: SignedTransaction,
-    ) -> Result<(), TransferValidationError> {
+    ) -> Result<BlockApplyResult, BlockError> {
         let next_height = ledger.height() + 1;
         let block = block_at_height(ledger, next_height, transaction);
         ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[peer_key]))
@@ -475,6 +576,9 @@ mod tests {
         admins: &[&KeyPair],
         peer_key: &KeyPair,
     ) -> Ledger {
+        if accounts.is_empty() {
+            return ledger_with_admins(admins, peer_key);
+        }
         let test_setup_admin_key = KeyPair::generate();
         let setup_admins: Vec<&KeyPair> = admins
             .iter()
@@ -500,12 +604,16 @@ mod tests {
                 .expect("test setup registration failed");
             }
             if *balance > 0 {
-                mint(&mut ledger, &setup_admins, account_key, *balance)
-                    .expect("test setup mint failed");
+                assert_eq!(
+                    mint(&mut ledger, peer_key, &setup_admins, account_key, *balance),
+                    Ok(BlockApplyResult::Applied)
+                );
             }
         }
-        remove_admin(&mut ledger, &setup_admins, &test_setup_admin_key)
-            .expect("test setup admin removal failed");
+        assert_eq!(
+            remove_admin(&mut ledger, peer_key, &setup_admins, &test_setup_admin_key),
+            Ok(BlockApplyResult::Applied)
+        );
 
         ledger
     }
@@ -517,7 +625,7 @@ mod tests {
         recipient_key: &KeyPair,
         amount: u64,
         nonce: u64,
-    ) -> Result<(), TransferValidationError> {
+    ) -> Result<BlockApplyResult, BlockError> {
         let transaction_payload = TransactionPayload {
             nonce,
             kind: transfer_kind(recipient_key.public_key().to_vec(), amount),
@@ -536,7 +644,7 @@ mod tests {
         sender_key: &KeyPair,
         account_key: &KeyPair,
         nonce: u64,
-    ) -> Result<(), TransferValidationError> {
+    ) -> Result<BlockApplyResult, BlockError> {
         let transaction_payload = TransactionPayload {
             nonce,
             kind: account_registration_kind(account_key.public_key().to_vec()),
@@ -560,7 +668,10 @@ mod tests {
         .encode_to_vec()
     }
 
-    fn signed_proposal_bytes(proposal_payload: Vec<u8>, admin_keys: &[&KeyPair]) -> Vec<u8> {
+    fn signed_proposal(
+        proposal_payload: Vec<u8>,
+        admin_keys: &[&KeyPair],
+    ) -> SignedGovernanceProposal {
         SignedGovernanceProposal {
             signatures: admin_keys
                 .iter()
@@ -571,57 +682,80 @@ mod tests {
                 .collect(),
             payload: proposal_payload,
         }
-        .encode_to_vec()
     }
 
-    fn next_signed_proposal_bytes(ledger: &Ledger, admin_keys: &[&KeyPair], kind: Kind) -> Vec<u8> {
-        signed_proposal_bytes(
+    fn next_signed_proposal(
+        ledger: &Ledger,
+        admin_keys: &[&KeyPair],
+        kind: Kind,
+    ) -> SignedGovernanceProposal {
+        signed_proposal(
             governance_proposal_payload_bytes(ledger.governance_nonce + 1, kind),
             admin_keys,
         )
     }
 
+    fn propose(
+        ledger: &mut Ledger,
+        peer_key: &KeyPair,
+        proposal: SignedGovernanceProposal,
+    ) -> Result<BlockApplyResult, BlockError> {
+        let block = Block {
+            height: ledger.height() + 1,
+            previous_block_hash: ledger.last_block_hash.to_vec(),
+            content: Some(Content::SignedGovernanceProposal(proposal)),
+        };
+        ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[peer_key]))
+    }
+
     fn mint(
         ledger: &mut Ledger,
+        peer_key: &KeyPair,
         admin_keys: &[&KeyPair],
         recipient_key: &KeyPair,
         amount: u64,
-    ) -> Result<(), ProposalValidationError> {
+    ) -> Result<BlockApplyResult, BlockError> {
         let mint_kind = Kind::Mint(Mint {
             recipient: recipient_key.public_key().to_vec(),
             amount,
         });
-        ledger.process_proposal(next_signed_proposal_bytes(ledger, admin_keys, mint_kind))
+        propose(
+            ledger,
+            peer_key,
+            next_signed_proposal(ledger, admin_keys, mint_kind),
+        )
     }
 
     fn add_admin(
         ledger: &mut Ledger,
+        peer_key: &KeyPair,
         admin_keys: &[&KeyPair],
         new_admin_key: &KeyPair,
-    ) -> Result<(), ProposalValidationError> {
+    ) -> Result<BlockApplyResult, BlockError> {
         let add_admin_kind = Kind::AddAdmin(AddAdmin {
             admin_public_key: new_admin_key.public_key().to_vec(),
         });
-        ledger.process_proposal(next_signed_proposal_bytes(
+        propose(
             ledger,
-            admin_keys,
-            add_admin_kind,
-        ))
+            peer_key,
+            next_signed_proposal(ledger, admin_keys, add_admin_kind),
+        )
     }
 
     fn remove_admin(
         ledger: &mut Ledger,
+        peer_key: &KeyPair,
         admin_keys: &[&KeyPair],
         removed_admin_key: &KeyPair,
-    ) -> Result<(), ProposalValidationError> {
+    ) -> Result<BlockApplyResult, BlockError> {
         let remove_admin_kind = Kind::RemoveAdmin(RemoveAdmin {
             admin_public_key: removed_admin_key.public_key().to_vec(),
         });
-        ledger.process_proposal(next_signed_proposal_bytes(
+        propose(
             ledger,
-            admin_keys,
-            remove_admin_kind,
-        ))
+            peer_key,
+            next_signed_proposal(ledger, admin_keys, remove_admin_kind),
+        )
     }
 
     #[test]
@@ -643,7 +777,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 30, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&sender_key.public_key()), 70);
         assert_eq!(ledger.balance(&recipient_key.public_key()), 30);
@@ -658,7 +792,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 100, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&sender_key.public_key()), 0);
         assert_eq!(ledger.balance(&recipient_key.public_key()), 100);
@@ -673,13 +807,15 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 100, 1),
-            Err(TransferValidationError::InsufficientBalance)
+            Err(BlockError::Transaction(
+                TransactionError::InsufficientBalance
+            ))
         );
         assert_eq!(ledger.balance(&sender_key.public_key()), 50);
         assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 50, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -692,7 +828,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 1),
-            Err(TransferValidationError::InvalidSender)
+            Err(BlockError::Transaction(TransactionError::InvalidSender))
         );
     }
 
@@ -714,13 +850,13 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 1),
-            Err(TransferValidationError::BalanceOverflow)
+            Err(BlockError::Transaction(TransactionError::BalanceOverflow))
         );
         assert_eq!(ledger.balance(&sender_key.public_key()), 100);
         assert_eq!(ledger.balance(&recipient_key.public_key()), u64::MAX);
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &other_key, 1, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -733,11 +869,11 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 100, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 100, 1),
-            Err(TransferValidationError::InvalidNonce)
+            Err(BlockError::Transaction(TransactionError::InvalidNonce))
         );
     }
 
@@ -750,7 +886,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 0),
-            Err(TransferValidationError::InvalidNonce)
+            Err(BlockError::Transaction(TransactionError::InvalidNonce))
         );
     }
 
@@ -763,15 +899,15 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 3),
-            Err(TransferValidationError::InvalidNonce)
+            Err(BlockError::Transaction(TransactionError::InvalidNonce))
         );
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 2),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -789,11 +925,11 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &first_key, &recipient_key, 1, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             transfer(&mut ledger, &peer_key, &second_key, &recipient_key, 1, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -803,7 +939,10 @@ mod tests {
         let admin_key = KeyPair::generate();
         let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
 
-        assert_eq!(mint(&mut ledger, &[&admin_key], &admin_key, 100), Ok(()));
+        assert_eq!(
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 100),
+            Ok(BlockApplyResult::Applied)
+        );
         assert_eq!(ledger.balance(&admin_key.public_key()), 100);
     }
 
@@ -813,7 +952,10 @@ mod tests {
         let admin_key = KeyPair::generate();
         let mut ledger = funded_ledger(&[(&admin_key, 100)], &[&admin_key], &peer_key);
 
-        assert_eq!(mint(&mut ledger, &[&admin_key], &admin_key, 50), Ok(()));
+        assert_eq!(
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 50),
+            Ok(BlockApplyResult::Applied)
+        );
         assert_eq!(ledger.balance(&admin_key.public_key()), 150);
     }
 
@@ -830,13 +972,13 @@ mod tests {
         );
 
         assert_eq!(
-            mint(&mut ledger, &[&user_key], &recipient_key, 10),
-            Err(ProposalValidationError::NotEnoughVotes)
+            mint(&mut ledger, &peer_key, &[&user_key], &recipient_key, 10),
+            Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
         assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
         assert_eq!(
             transfer(&mut ledger, &peer_key, &user_key, &recipient_key, 10, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -852,8 +994,8 @@ mod tests {
         );
 
         assert_eq!(
-            mint(&mut ledger, &[&admin_key], &recipient_key, 100),
-            Ok(())
+            mint(&mut ledger, &peer_key, &[&admin_key], &recipient_key, 100),
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), 5);
         assert_eq!(ledger.balance(&recipient_key.public_key()), 100);
@@ -867,7 +1009,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &admin_key, &admin_key, 10, 1),
-            Err(TransferValidationError::SenderIsRecipient)
+            Err(BlockError::Transaction(TransactionError::SenderIsRecipient))
         );
     }
 
@@ -884,11 +1026,12 @@ mod tests {
         };
 
         assert_eq!(
-            ledger.process_proposal(signed_proposal_bytes(
-                to_protobuf_bytes(&transaction_payload),
-                &[&admin_key]
-            )),
-            Err(ProposalValidationError::InvalidLabel)
+            propose(
+                &mut ledger,
+                &peer_key,
+                signed_proposal(to_protobuf_bytes(&transaction_payload), &[&admin_key])
+            ),
+            Err(BlockError::Proposal(ProposalError::InvalidLabel))
         );
         assert!(!ledger.admins_pub_keys.contains(&recipient_key.public_key()));
     }
@@ -912,7 +1055,7 @@ mod tests {
                 &peer_key,
                 signed_transaction(&admin_key, proposal_payload)
             ),
-            Err(TransferValidationError::InvalidLabel)
+            Err(BlockError::Transaction(TransactionError::InvalidLabel))
         );
     }
 
@@ -921,7 +1064,7 @@ mod tests {
         let peer_key = KeyPair::generate();
         let admin_key = KeyPair::generate();
         let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
-        let proposal = next_signed_proposal_bytes(
+        let proposal = next_signed_proposal(
             &ledger,
             &[&admin_key],
             Kind::Mint(Mint {
@@ -930,10 +1073,10 @@ mod tests {
             }),
         );
 
-        assert_eq!(ledger.process_proposal(proposal.clone()), Ok(()));
+        assert_eq!(propose(&mut ledger, &peer_key, proposal.clone()), Ok(BlockApplyResult::Applied));
         assert_eq!(
-            ledger.process_proposal(proposal),
-            Err(ProposalValidationError::InvalidNonce)
+            propose(&mut ledger, &peer_key, proposal),
+            Err(BlockError::Proposal(ProposalError::InvalidNonce))
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), 100);
     }
@@ -950,13 +1093,13 @@ mod tests {
         );
 
         assert_eq!(
-            mint(&mut ledger, &[&admin_key], &admin_key, 1),
-            Err(ProposalValidationError::BalanceOverflow)
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 1),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::BalanceOverflow))
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), u64::MAX);
         assert_eq!(
             transfer(&mut ledger, &peer_key, &admin_key, &recipient_key, 1, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -967,8 +1110,8 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
 
         assert_eq!(
-            mint(&mut ledger, &[&admin_key], &admin_key, 0),
-            Err(ProposalValidationError::ZeroAmount)
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 0),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::ZeroAmount))
         );
     }
 
@@ -977,7 +1120,7 @@ mod tests {
         let peer_key = KeyPair::generate();
         let admin_key = KeyPair::generate();
         let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
-        let proposal = next_signed_proposal_bytes(
+        let proposal = next_signed_proposal(
             &ledger,
             &[&admin_key],
             Kind::Mint(Mint {
@@ -987,8 +1130,8 @@ mod tests {
         );
 
         assert_eq!(
-            ledger.process_proposal(proposal),
-            Err(ProposalValidationError::InvalidRecipient)
+            propose(&mut ledger, &peer_key, proposal),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidRecipient))
         );
     }
 
@@ -1005,7 +1148,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &admin_key, &recipient_key, 30, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), 70);
         assert_eq!(ledger.balance(&recipient_key.public_key()), 30);
@@ -1020,10 +1163,13 @@ mod tests {
 
         assert_eq!(
             register(&mut ledger, &peer_key, &admin_key, &account_key, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&account_key.public_key()), 0);
-        assert_eq!(mint(&mut ledger, &[&admin_key], &account_key, 10), Ok(()));
+        assert_eq!(
+            mint(&mut ledger, &peer_key, &[&admin_key], &account_key, 10),
+            Ok(BlockApplyResult::Applied)
+        );
         assert_eq!(ledger.balance(&account_key.public_key()), 10);
     }
 
@@ -1036,7 +1182,7 @@ mod tests {
 
         assert_eq!(
             register(&mut ledger, &peer_key, &user_key, &account_key, 1),
-            Err(TransferValidationError::NotAdmin)
+            Err(BlockError::Transaction(TransactionError::NotAdmin))
         );
         assert!(
             !ledger
@@ -1055,12 +1201,14 @@ mod tests {
 
         assert_eq!(
             register(&mut ledger, &peer_key, &admin_key, &account_key, 1),
-            Err(TransferValidationError::AccountAlreadyRegistered)
+            Err(BlockError::Transaction(
+                TransactionError::AccountAlreadyRegistered
+            ))
         );
         assert_eq!(ledger.balance(&account_key.public_key()), 100);
         assert_eq!(
             register(&mut ledger, &peer_key, &admin_key, &other_account_key, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1073,11 +1221,11 @@ mod tests {
 
         assert_eq!(
             register(&mut ledger, &peer_key, &admin_key, &account_key, 1),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             register(&mut ledger, &peer_key, &admin_key, &account_key, 1),
-            Err(TransferValidationError::InvalidNonce)
+            Err(BlockError::Transaction(TransactionError::InvalidNonce))
         );
     }
 
@@ -1090,7 +1238,7 @@ mod tests {
 
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 10, 1),
-            Err(TransferValidationError::InvalidRecipient)
+            Err(BlockError::Transaction(TransactionError::InvalidRecipient))
         );
         assert_eq!(ledger.balance(&sender_key.public_key()), 100);
     }
@@ -1103,9 +1251,41 @@ mod tests {
         let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
 
         assert_eq!(
-            mint(&mut ledger, &[&admin_key], &recipient_key, 10),
-            Err(ProposalValidationError::InvalidRecipient)
+            mint(&mut ledger, &peer_key, &[&admin_key], &recipient_key, 10),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidRecipient))
         );
+    }
+
+    #[test]
+    fn failed_proposal_is_stored_and_uses_nonce() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let recipient_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
+        let proposal = next_signed_proposal(
+            &ledger,
+            &[&admin_key],
+            Kind::Mint(Mint {
+                recipient: recipient_key.public_key().to_vec(),
+                amount: 10,
+            }),
+        );
+
+        assert_eq!(
+            propose(&mut ledger, &peer_key, proposal.clone()),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidRecipient))
+        );
+        assert_eq!(ledger.height(), 1);
+        assert_eq!(ledger.governance_nonce, 1);
+        assert_eq!(
+            register(&mut ledger, &peer_key, &admin_key, &recipient_key, 1),
+            Ok(BlockApplyResult::Applied)
+        );
+        assert_eq!(
+            propose(&mut ledger, &peer_key, proposal),
+            Err(BlockError::Proposal(ProposalError::InvalidNonce))
+        );
+        assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
     }
 
     #[test]
@@ -1128,7 +1308,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.height(), 1);
     }
@@ -1145,7 +1325,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             ledger.apply_block(signed_block_bytes(
@@ -1153,7 +1333,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.height(), 2);
     }
@@ -1170,7 +1350,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Err(TransferValidationError::InvalidHeight)
+            Err(BlockError::InvalidHeight)
         );
         assert_eq!(ledger.height(), 0);
     }
@@ -1187,7 +1367,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Err(TransferValidationError::InvalidHeight)
+            Err(BlockError::InvalidHeight)
         );
         assert_eq!(ledger.height(), 0);
     }
@@ -1204,7 +1384,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             ledger.apply_block(signed_block_bytes(
@@ -1212,7 +1392,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Err(TransferValidationError::InvalidHeight)
+            Err(BlockError::InvalidHeight)
         );
         assert_eq!(ledger.height(), 1);
     }
@@ -1229,7 +1409,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Err(TransferValidationError::InvalidHeight)
+            Err(BlockError::InvalidHeight)
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), 0);
         assert_eq!(
@@ -1238,7 +1418,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1254,7 +1434,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Err(TransferValidationError::InvalidNonce)
+            Err(BlockError::Transaction(TransactionError::InvalidNonce))
         );
         assert_eq!(ledger.height(), 0);
     }
@@ -1265,7 +1445,10 @@ mod tests {
         let admin_key = KeyPair::generate();
         let mut ledger = ledger_with_admins(&[&admin_key], &peer_key);
 
-        assert_eq!(mint(&mut ledger, &[&admin_key], &admin_key, 10), Ok(()));
+        assert_eq!(
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 10),
+            Ok(BlockApplyResult::Applied)
+        );
         assert_eq!(ledger.balance(&admin_key.public_key()), 10);
     }
 
@@ -1273,7 +1456,7 @@ mod tests {
     fn malformed_genesis_is_rejected() {
         let result = Ledger::with_genesis(&[0xff]);
 
-        assert_eq!(result.err(), Some(GenesisValidationError::InvalidFormat));
+        assert_eq!(result.err(), Some(GenesisError::InvalidFormat));
     }
 
     #[test]
@@ -1286,10 +1469,7 @@ mod tests {
 
         let result = Ledger::with_genesis(&genesis.encode_to_vec());
 
-        assert_eq!(
-            result.err(),
-            Some(GenesisValidationError::InvalidAdminKeyFormat)
-        );
+        assert_eq!(result.err(), Some(GenesisError::InvalidAdminKeyFormat));
     }
 
     #[test]
@@ -1300,22 +1480,23 @@ mod tests {
         let mut ledger = funded_ledger(&[(&new_admin_key, 0)], &[&admin_key], &peer_key);
 
         assert_eq!(
-            add_admin(&mut ledger, &[&admin_key], &new_admin_key),
-            Ok(())
+            add_admin(&mut ledger, &peer_key, &[&admin_key], &new_admin_key),
+            Ok(BlockApplyResult::Applied)
         );
 
         assert_eq!(
-            mint(&mut ledger, &[&admin_key], &new_admin_key, 10),
-            Err(ProposalValidationError::NotEnoughVotes)
+            mint(&mut ledger, &peer_key, &[&admin_key], &new_admin_key, 10),
+            Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
         assert_eq!(
             mint(
                 &mut ledger,
+                &peer_key,
                 &[&admin_key, &new_admin_key],
                 &new_admin_key,
                 10
             ),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&new_admin_key.public_key()), 10);
     }
@@ -1328,8 +1509,8 @@ mod tests {
         let mut ledger = funded_ledger(&[(&account_key, 0)], &[&admin_key], &peer_key);
 
         assert_eq!(
-            add_admin(&mut ledger, &[&account_key], &account_key),
-            Err(ProposalValidationError::NotEnoughVotes)
+            add_admin(&mut ledger, &peer_key, &[&account_key], &account_key),
+            Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
         assert!(!ledger.admins_pub_keys.contains(&account_key.public_key()));
     }
@@ -1339,7 +1520,7 @@ mod tests {
         let peer_key = KeyPair::generate();
         let admin_key = KeyPair::generate();
         let mut ledger = ledger_with_admins(&[&admin_key], &peer_key);
-        let proposal = next_signed_proposal_bytes(
+        let proposal = next_signed_proposal(
             &ledger,
             &[&admin_key],
             Kind::AddAdmin(AddAdmin {
@@ -1348,8 +1529,8 @@ mod tests {
         );
 
         assert_eq!(
-            ledger.process_proposal(proposal),
-            Err(ProposalValidationError::InvalidAdminKey)
+            propose(&mut ledger, &peer_key, proposal),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidAdminKey))
         );
     }
 
@@ -1363,15 +1544,22 @@ mod tests {
         assert_eq!(
             remove_admin(
                 &mut ledger,
+                &peer_key,
                 &[&admin_key, &removed_admin_key],
                 &removed_admin_key
             ),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
 
         assert_eq!(
-            mint(&mut ledger, &[&removed_admin_key], &removed_admin_key, 10),
-            Err(ProposalValidationError::NotEnoughVotes)
+            mint(
+                &mut ledger,
+                &peer_key,
+                &[&removed_admin_key],
+                &removed_admin_key,
+                10
+            ),
+            Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
     }
 
@@ -1383,10 +1571,13 @@ mod tests {
         let mut ledger = funded_ledger(&[(&account_key, 0)], &[&admin_key], &peer_key);
 
         assert_eq!(
-            remove_admin(&mut ledger, &[&account_key], &admin_key),
-            Err(ProposalValidationError::NotEnoughVotes)
+            remove_admin(&mut ledger, &peer_key, &[&account_key], &admin_key),
+            Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
-        assert_eq!(mint(&mut ledger, &[&admin_key], &admin_key, 10), Ok(()));
+        assert_eq!(
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 10),
+            Ok(BlockApplyResult::Applied)
+        );
     }
 
     #[test]
@@ -1397,10 +1588,13 @@ mod tests {
         let mut ledger = funded_ledger(&[(&account_key, 0)], &[&admin_key], &peer_key);
 
         assert_eq!(
-            remove_admin(&mut ledger, &[&admin_key], &account_key),
-            Err(ProposalValidationError::NotAdmin)
+            remove_admin(&mut ledger, &peer_key, &[&admin_key], &account_key),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::NotAdmin))
         );
-        assert_eq!(mint(&mut ledger, &[&admin_key], &admin_key, 10), Ok(()));
+        assert_eq!(
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 10),
+            Ok(BlockApplyResult::Applied)
+        );
     }
 
     #[test]
@@ -1408,7 +1602,7 @@ mod tests {
         let peer_key = KeyPair::generate();
         let admin_key = KeyPair::generate();
         let mut ledger = ledger_with_admins(&[&admin_key], &peer_key);
-        let proposal = next_signed_proposal_bytes(
+        let proposal = next_signed_proposal(
             &ledger,
             &[&admin_key],
             Kind::RemoveAdmin(RemoveAdmin {
@@ -1417,8 +1611,8 @@ mod tests {
         );
 
         assert_eq!(
-            ledger.process_proposal(proposal),
-            Err(ProposalValidationError::InvalidAdminKey)
+            propose(&mut ledger, &peer_key, proposal),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidAdminKey))
         );
     }
 
@@ -1428,11 +1622,14 @@ mod tests {
         let admin_key = KeyPair::generate();
         let mut ledger = ledger_with_admins(&[&admin_key], &peer_key);
 
-        assert_eq!(remove_admin(&mut ledger, &[&admin_key], &admin_key), Ok(()));
+        assert_eq!(
+            remove_admin(&mut ledger, &peer_key, &[&admin_key], &admin_key),
+            Ok(BlockApplyResult::Applied)
+        );
 
         assert_eq!(
-            mint(&mut ledger, &[&admin_key], &admin_key, 10),
-            Err(ProposalValidationError::NotEnoughVotes)
+            mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 10),
+            Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
     }
 
@@ -1460,7 +1657,7 @@ mod tests {
                 &peer_key,
                 signed_transaction_registration(&admin_key, 1)
             ),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
 
         assert_eq!(ledger.blocks.len(), 2);
@@ -1483,18 +1680,19 @@ mod tests {
         let mut ledger = ledger_with_admins(&[&admin_key], &peer_key);
 
         assert_eq!(
-            add_admin(&mut ledger, &[&admin_key], &new_admin_key),
-            Ok(())
+            add_admin(&mut ledger, &peer_key, &[&admin_key], &new_admin_key),
+            Ok(BlockApplyResult::Applied)
         );
         assert!(ledger.admins_pub_keys.contains(&new_admin_key.public_key()));
         assert_eq!(
             mint(
                 &mut ledger,
+                &peer_key,
                 &[&admin_key, &new_admin_key],
                 &new_admin_key,
                 10
             ),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&new_admin_key.public_key()), 10);
     }
@@ -1507,12 +1705,17 @@ mod tests {
         let mut ledger = funded_ledger(&[(&new_admin_key, 0)], &[&admin_key], &peer_key);
 
         assert_eq!(
-            add_admin(&mut ledger, &[&admin_key], &new_admin_key),
-            Ok(())
+            add_admin(&mut ledger, &peer_key, &[&admin_key], &new_admin_key),
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
-            add_admin(&mut ledger, &[&admin_key, &new_admin_key], &new_admin_key),
-            Err(ProposalValidationError::AdminAlreadyExists)
+            add_admin(
+                &mut ledger,
+                &peer_key,
+                &[&admin_key, &new_admin_key],
+                &new_admin_key
+            ),
+            Ok(BlockApplyResult::ProposalFailed(ProposalError::AdminAlreadyExists))
         );
     }
 
@@ -1523,7 +1726,7 @@ mod tests {
         let other_admin_key = KeyPair::generate();
         let new_admin_key = KeyPair::generate();
         let mut ledger = ledger_with_admins(&[&admin_key, &other_admin_key], &peer_key);
-        let proposal = next_signed_proposal_bytes(
+        let proposal = next_signed_proposal(
             &ledger,
             &[&admin_key, &other_admin_key],
             Kind::AddAdmin(AddAdmin {
@@ -1531,10 +1734,10 @@ mod tests {
             }),
         );
 
-        assert_eq!(ledger.process_proposal(proposal.clone()), Ok(()));
+        assert_eq!(propose(&mut ledger, &peer_key, proposal.clone()), Ok(BlockApplyResult::Applied));
         assert_eq!(
-            ledger.process_proposal(proposal),
-            Err(ProposalValidationError::InvalidNonce)
+            propose(&mut ledger, &peer_key, proposal),
+            Err(BlockError::Proposal(ProposalError::InvalidNonce))
         );
     }
 
@@ -1545,17 +1748,18 @@ mod tests {
         let removed_admin_key = KeyPair::generate();
         let mut ledger = funded_ledger(&[(&removed_admin_key, 100)], &[&admin_key], &peer_key);
         assert_eq!(
-            add_admin(&mut ledger, &[&admin_key], &removed_admin_key),
-            Ok(())
+            add_admin(&mut ledger, &peer_key, &[&admin_key], &removed_admin_key),
+            Ok(BlockApplyResult::Applied)
         );
 
         assert_eq!(
             remove_admin(
                 &mut ledger,
+                &peer_key,
                 &[&admin_key, &removed_admin_key],
                 &removed_admin_key
             ),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
 
         assert_eq!(ledger.balance(&removed_admin_key.public_key()), 100);
@@ -1568,7 +1772,7 @@ mod tests {
                 40,
                 1
             ),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), 40);
     }
@@ -1579,7 +1783,7 @@ mod tests {
         let admin_key = KeyPair::generate();
         let other_admin_key = KeyPair::generate();
         let mut ledger = ledger_with_admins(&[&admin_key, &other_admin_key], &peer_key);
-        let proposal = signed_proposal_bytes(
+        let proposal = signed_proposal(
             governance_proposal_payload_bytes(
                 5,
                 Kind::RemoveAdmin(RemoveAdmin {
@@ -1590,8 +1794,8 @@ mod tests {
         );
 
         assert_eq!(
-            ledger.process_proposal(proposal),
-            Err(ProposalValidationError::InvalidNonce)
+            propose(&mut ledger, &peer_key, proposal),
+            Err(BlockError::Proposal(ProposalError::InvalidNonce))
         );
         assert!(
             ledger
@@ -1609,12 +1813,14 @@ mod tests {
         let block = Block {
             height: 1,
             previous_block_hash: hash(&genesis).to_vec(),
-            transactions: vec![signed_transaction_registration(&admin_key, 1)],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![signed_transaction_registration(&admin_key, 1)],
+            })),
         };
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1631,12 +1837,14 @@ mod tests {
                 first_block.encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         let second_block = Block {
             height: 2,
             previous_block_hash: first_block_hash,
-            transactions: vec![signed_transaction_registration(&admin_key, 2)],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![signed_transaction_registration(&admin_key, 2)],
+            })),
         };
 
         assert_eq!(
@@ -1644,7 +1852,7 @@ mod tests {
                 second_block.encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1660,12 +1868,14 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         let second_block = Block {
             height: 2,
             previous_block_hash: genesis_hash,
-            transactions: vec![signed_transaction_registration(&admin_key, 2)],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![signed_transaction_registration(&admin_key, 2)],
+            })),
         };
 
         assert_eq!(
@@ -1673,7 +1883,7 @@ mod tests {
                 second_block.encode_to_vec(),
                 &[&peer_key]
             )),
-            Err(TransferValidationError::InvalidPreviousHash)
+            Err(BlockError::InvalidPreviousHash)
         );
     }
 
@@ -1687,7 +1897,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Err(TransferValidationError::InvalidPreviousHash)
+            Err(BlockError::InvalidPreviousHash)
         );
     }
 
@@ -1703,7 +1913,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Err(TransferValidationError::InvalidPreviousHash)
+            Err(BlockError::InvalidPreviousHash)
         );
     }
 
@@ -1719,7 +1929,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Err(TransferValidationError::InvalidPreviousHash)
+            Err(BlockError::InvalidPreviousHash)
         );
     }
 
@@ -1735,7 +1945,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Err(TransferValidationError::InvalidPreviousHash)
+            Err(BlockError::InvalidPreviousHash)
         );
 
         assert_eq!(ledger.height(), 0);
@@ -1746,7 +1956,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1758,7 +1968,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(vec![0xff]),
-            Err(TransferValidationError::InvalidBlock)
+            Err(BlockError::InvalidFormat)
         );
         assert_eq!(ledger.height(), 0);
     }
@@ -1782,7 +1992,7 @@ mod tests {
             signed_block_bytes(block.encode_to_vec(), &[&peer_key])
         );
 
-        assert_eq!(ledger.apply_block(block_bytes.clone()), Ok(()));
+        assert_eq!(ledger.apply_block(block_bytes.clone()), Ok(BlockApplyResult::Applied));
 
         assert_eq!(ledger.blocks.last(), Some(&block_bytes));
     }
@@ -1800,12 +2010,14 @@ mod tests {
                 first_block_payload.clone(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         let second_block = Block {
             height: 2,
             previous_block_hash: hash(&first_block_payload).to_vec(),
-            transactions: vec![signed_transaction_registration(&admin_key, 2)],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![signed_transaction_registration(&admin_key, 2)],
+            })),
         };
 
         assert_eq!(
@@ -1813,7 +2025,7 @@ mod tests {
                 second_block.encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1825,12 +2037,14 @@ mod tests {
         let block = Block {
             height: 1,
             previous_block_hash: ledger.last_block_hash.to_vec(),
-            transactions: vec![],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![],
+            })),
         };
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Err(TransferValidationError::EmptyBlock)
+            Err(BlockError::EmptyBlock)
         );
     }
 
@@ -1843,12 +2057,14 @@ mod tests {
         let block = Block {
             height: 1,
             previous_block_hash: genesis_hash.clone(),
-            transactions: vec![],
+            content: Some(Content::SignedTransactionList(SignedTransactionList {
+                transactions: vec![],
+            })),
         };
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(block.encode_to_vec(), &[&peer_key])),
-            Err(TransferValidationError::EmptyBlock)
+            Err(BlockError::EmptyBlock)
         );
 
         assert_eq!(ledger.height(), 0);
@@ -1859,7 +2075,7 @@ mod tests {
                     .encode_to_vec(),
                 &[&peer_key]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -1869,10 +2085,7 @@ mod tests {
         let admin_key = KeyPair::generate();
         let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
 
-        assert_eq!(
-            ledger.apply_block(vec![]),
-            Err(TransferValidationError::UnsignedBlock)
-        );
+        assert_eq!(ledger.apply_block(vec![]), Err(BlockError::UnsignedBlock));
     }
 
     fn ledger_with_peers(admin_key: &KeyPair, peers: &[&KeyPair]) -> Ledger {
@@ -1893,7 +2106,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[])),
-            Err(TransferValidationError::UnsignedBlock)
+            Err(BlockError::UnsignedBlock)
         );
     }
 
@@ -1906,7 +2119,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[&KeyPair::generate()])),
-            Err(TransferValidationError::NotPeerSignature)
+            Err(BlockError::NotPeerSignature)
         );
     }
 
@@ -1919,7 +2132,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[&admin_key])),
-            Err(TransferValidationError::NotPeerSignature)
+            Err(BlockError::NotPeerSignature)
         );
     }
 
@@ -1938,7 +2151,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block.encode_to_vec()),
-            Err(TransferValidationError::InvalidSignature)
+            Err(BlockError::InvalidSignature)
         );
     }
 
@@ -1955,7 +2168,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block.encode_to_vec()),
-            Err(TransferValidationError::InvalidSignature)
+            Err(BlockError::InvalidSignature)
         );
     }
 
@@ -1974,7 +2187,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block.encode_to_vec()),
-            Err(TransferValidationError::InvalidSignature)
+            Err(BlockError::InvalidSignature)
         );
     }
 
@@ -1992,7 +2205,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[&peer_keys[0], &peer_keys[2]])),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(ledger.height(), 1);
     }
@@ -2011,7 +2224,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[&peer_keys[1]])),
-            Err(TransferValidationError::NotEnoughSignatures)
+            Err(BlockError::NotEnoughSignatures)
         );
         assert_eq!(ledger.height(), 0);
     }
@@ -2030,7 +2243,7 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[&peer_keys[0], &peer_keys[0]])),
-            Err(TransferValidationError::NotEnoughSignatures)
+            Err(BlockError::NotEnoughSignatures)
         );
     }
 
@@ -2043,11 +2256,11 @@ mod tests {
 
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload.clone(), &[&peer_keys[0]])),
-            Err(TransferValidationError::NotEnoughSignatures)
+            Err(BlockError::NotEnoughSignatures)
         );
         assert_eq!(
             ledger.apply_block(signed_block_bytes(payload, &[&peer_keys[0], &peer_keys[1]])),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 
@@ -2061,10 +2274,7 @@ mod tests {
 
         let result = Ledger::with_genesis(&genesis.encode_to_vec());
 
-        assert_eq!(
-            result.err(),
-            Some(GenesisValidationError::InvalidPeerKeyFormat)
-        );
+        assert_eq!(result.err(), Some(GenesisError::InvalidPeerKeyFormat));
     }
 
     #[test]
@@ -2073,7 +2283,7 @@ mod tests {
 
         let result = Ledger::with_genesis(&genesis_bytes(&[&admin_key], &[]));
 
-        assert_eq!(result.err(), Some(GenesisValidationError::MissedPeers));
+        assert_eq!(result.err(), Some(GenesisError::MissedPeers));
     }
 
     #[test]
@@ -2101,14 +2311,14 @@ mod tests {
                 first_block_payload.clone(),
                 &[&peer_keys[0], &peer_keys[1]]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             second_ledger.apply_block(signed_block_bytes(
                 first_block_payload,
                 &[&peer_keys[2], &peer_keys[1], &peer_keys[0]]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_ne!(first_ledger.blocks.last(), second_ledger.blocks.last());
 
@@ -2124,14 +2334,14 @@ mod tests {
                 second_block_payload.clone(),
                 &[&peer_keys[0], &peer_keys[1]]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
         assert_eq!(
             second_ledger.apply_block(signed_block_bytes(
                 second_block_payload,
                 &[&peer_keys[0], &peer_keys[1]]
             )),
-            Ok(())
+            Ok(BlockApplyResult::Applied)
         );
     }
 }

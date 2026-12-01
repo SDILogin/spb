@@ -5,7 +5,7 @@ use data_model::iroha::transfer::v1::{
 };
 use prost::Message;
 
-use crate::{TRANSFER_LABEL, TransferValidationError};
+use crate::{TRANSFER_LABEL, TransactionError};
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum TransactionKind {
@@ -22,50 +22,50 @@ pub(crate) struct ParsedTransaction {
 
 pub(crate) fn parse_transaction(
     signed_transaction: &SignedTransaction,
-) -> Result<ParsedTransaction, TransferValidationError> {
+) -> Result<ParsedTransaction, TransactionError> {
     if signed_transaction.hash != hash(&signed_transaction.payload) {
-        return Err(TransferValidationError::HashMismatch);
+        return Err(TransactionError::HashMismatch);
     }
 
     let transaction_payload = TransactionPayload::decode(signed_transaction.payload.as_slice())
-        .map_err(|_| TransferValidationError::MalformedPayload)?;
+        .map_err(|_| TransactionError::MalformedPayload)?;
 
     if transaction_payload.label != TRANSFER_LABEL {
-        return Err(TransferValidationError::InvalidLabel);
+        return Err(TransactionError::InvalidLabel);
     }
 
     let kind = transaction_payload
         .kind
-        .ok_or(TransferValidationError::MissingKind)?;
+        .ok_or(TransactionError::MissingKind)?;
 
     if let Kind::Transfer(Transfer { amount: 0, .. }) = kind {
-        return Err(TransferValidationError::ZeroAmount);
+        return Err(TransactionError::ZeroAmount);
     }
 
     let sender = <[u8; 32]>::try_from(transaction_payload.sender.as_slice())
-        .map_err(|_| TransferValidationError::InvalidSender)?;
+        .map_err(|_| TransactionError::InvalidSender)?;
 
     let kind = match kind {
         Kind::Transfer(Transfer { recipient, amount }) => {
             let recipient = parse_recipient(&recipient)?;
             if sender == recipient {
-                return Err(TransferValidationError::SenderIsRecipient);
+                return Err(TransactionError::SenderIsRecipient);
             }
             TransactionKind::Transfer { recipient, amount }
         }
         Kind::AccountRegistration(AccountRegistration { account }) => {
             TransactionKind::AccountRegistration {
                 account: <[u8; 32]>::try_from(account.as_slice())
-                    .map_err(|_| TransferValidationError::InvalidAccount)?,
+                    .map_err(|_| TransactionError::InvalidAccount)?,
             }
         }
     };
 
     let signature = <[u8; 64]>::try_from(signed_transaction.signature.as_slice())
-        .map_err(|_| TransferValidationError::InvalidSignature)?;
+        .map_err(|_| TransactionError::InvalidSignature)?;
 
     if !verify_signature(&sender, &signed_transaction.payload, &signature) {
-        return Err(TransferValidationError::InvalidSignature);
+        return Err(TransactionError::InvalidSignature);
     }
 
     Ok(ParsedTransaction {
@@ -75,8 +75,8 @@ pub(crate) fn parse_transaction(
     })
 }
 
-fn parse_recipient(recipient: &[u8]) -> Result<[u8; 32], TransferValidationError> {
-    <[u8; 32]>::try_from(recipient).map_err(|_| TransferValidationError::InvalidRecipient)
+fn parse_recipient(recipient: &[u8]) -> Result<[u8; 32], TransactionError> {
+    <[u8; 32]>::try_from(recipient).map_err(|_| TransactionError::InvalidRecipient)
 }
 
 #[cfg(test)]
@@ -148,7 +148,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidAccount)
+            Err(TransactionError::InvalidAccount)
         );
     }
 
@@ -165,7 +165,7 @@ mod tests {
                 &KeyPair::generate(),
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -182,7 +182,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::MissingKind)
+            Err(TransactionError::MissingKind)
         );
     }
 
@@ -195,7 +195,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::HashMismatch)
+            Err(TransactionError::HashMismatch)
         );
     }
 
@@ -214,7 +214,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -227,7 +227,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::HashMismatch)
+            Err(TransactionError::HashMismatch)
         );
     }
 
@@ -238,7 +238,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::MalformedPayload)
+            Err(TransactionError::MalformedPayload)
         );
     }
 
@@ -249,7 +249,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidLabel)
+            Err(TransactionError::InvalidLabel)
         );
     }
 
@@ -266,7 +266,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidLabel)
+            Err(TransactionError::InvalidLabel)
         );
     }
 
@@ -281,7 +281,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidSender)
+            Err(TransactionError::InvalidSender)
         );
     }
 
@@ -296,7 +296,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidSender)
+            Err(TransactionError::InvalidSender)
         );
     }
 
@@ -313,7 +313,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidSender)
+            Err(TransactionError::InvalidSender)
         );
     }
 
@@ -328,7 +328,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -347,7 +347,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -364,7 +364,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidRecipient)
+            Err(TransactionError::InvalidRecipient)
         );
     }
 
@@ -381,7 +381,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidRecipient)
+            Err(TransactionError::InvalidRecipient)
         );
     }
 
@@ -398,7 +398,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::InvalidRecipient)
+            Err(TransactionError::InvalidRecipient)
         );
     }
 
@@ -411,7 +411,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -424,7 +424,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -437,7 +437,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -450,7 +450,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -463,7 +463,7 @@ mod tests {
 
         assert_eq!(
             parse_transaction(&transaction),
-            Err(TransferValidationError::InvalidSignature)
+            Err(TransactionError::InvalidSignature)
         );
     }
 
@@ -480,7 +480,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::ZeroAmount)
+            Err(TransactionError::ZeroAmount)
         );
     }
 
@@ -497,7 +497,7 @@ mod tests {
                 &sender_key,
                 to_protobuf_bytes(&transaction_payload)
             )),
-            Err(TransferValidationError::SenderIsRecipient)
+            Err(TransactionError::SenderIsRecipient)
         );
     }
 }

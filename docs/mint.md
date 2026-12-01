@@ -17,14 +17,14 @@ The `Mint` message has these fields:
 | `recipient` | The public key of the registered account that gets the money (32 bytes). |
 | `amount` | The amount to add. It must be more than 0. |
 
-The recipient can be any registered account, also an admin account.
+The recipient can be any registered account, even an admin account.
 To add an account, see [account_registration.md](account_registration.md).
 
 ## Result
 
-The ledger adds `amount` to the recipient balance.
+The ledger adds `amount` to the balance of the recipient.
 The ledger stores the new governance nonce.
-No other balance and no account nonce change.
+No other balance changes. No account nonce changes.
 
 ## Errors
 
@@ -32,8 +32,11 @@ No other balance and no account nonce change.
 |---|---|
 | `InvalidRecipient` | The recipient is not 32 bytes, or the recipient is not registered. |
 | `ZeroAmount` | The amount is 0. |
-| `BalanceOverflow` | The new recipient balance is more than `u64::MAX`. |
+| `BalanceOverflow` | The new balance of the recipient is more than `u64::MAX`. |
+
+These errors are change errors. The ledger stores the block and the new governance nonce.
+The ledger returns `Ok(ProposalFailed(error))`. No balance changes.
+To try the mint again, the admins sign a new proposal with the next governance nonce.
 
 For the general proposal errors, see [governance.md](governance.md).
-A mint sent two times gets `InvalidNonce`.
-A rejected mint does not change any balance or the governance nonce.
+If a mint is sent two times, the second mint gets `InvalidNonce`.

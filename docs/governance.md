@@ -1,11 +1,12 @@
 # Governance
 
 A governance proposal changes the rules of the ledger.
-It can add or remove an admin, add or remove a peer, or mint money.
+A proposal can add or remove an admin, add or remove a peer, or mint money.
 
-A proposal is not a transaction, and it is not part of a block.
+A proposal is not a transaction.
 The admins sign a proposal off the chain.
-Then one party sends the signed proposal to the ledger.
+Then the peers put the signed proposal in a block. That block has no transactions.
+See [block.md](block.md).
 
 ## Payload
 
@@ -32,12 +33,12 @@ An admin key signs proposals and also transactions.
 Protobuf bytes do not contain the message name.
 Without a label, the bytes of a signed transaction can also decode as a proposal.
 
-For example, a signed transfer from an admin to Bob decodes as `AddAdmin` for Bob.
+For example, an admin signs a transfer to Bob. The bytes decode as `AddAdmin` for Bob.
 Bob can then send the transfer bytes and the admin signature as a proposal.
 
 The `label` field stops this.
 A transaction has the label `iroha.transfer.v1.TransactionPayload`.
-The ledger rejects a proposal with any other label, also an empty label.
+The ledger rejects a proposal with any other label, even an empty label.
 
 ## Signatures
 
@@ -48,7 +49,7 @@ The ledger rejects a proposal with any other label, also an empty label.
    It has the admin `public_key` (32 bytes) and the `signature` (64 bytes).
 
 The ledger checks the signatures against the payload bytes.
-It does not encode the payload again.
+The ledger does not encode the payload again.
 
 ## Votes
 
@@ -75,10 +76,18 @@ If the admin list is empty, no proposal can get enough votes.
 
 The ledger stores one governance nonce. The genesis sets it to 0.
 Each proposal must have the last governance nonce plus 1.
-After the ledger applies a proposal, it stores the new nonce.
+After the kind check passes, the ledger stores the new governance nonce.
+The ledger stores the new governance nonce even if the change of the proposal fails later.
 
-A proposal sent two times gets `InvalidNonce`.
-A change of the nonce changes the payload bytes.
+This stops the replay of a failed proposal. For example:
+
+1. The admins sign "Mint 100 to Carol, nonce 1". Carol has no account.
+2. The mint fails with `InvalidRecipient`. The ledger stores the block. The governance nonce becomes 1.
+3. Later, Carol gets an account. Carol sends the same proposal again.
+4. The ledger rejects it with `InvalidNonce`. Carol does not get the money.
+
+If a proposal is sent two times, the second proposal gets `InvalidNonce`.
+A new nonce changes the payload bytes.
 Then the old signatures are not valid.
 
 ## Peers
@@ -96,18 +105,26 @@ Without peers, no block can get enough signatures. See [block.md](block.md).
 
 ## Errors
 
-The ledger checks a proposal in this order and stops at the first error:
+If a `SignedGovernanceProposal` does not decode, the full block is invalid. The error is `InvalidFormat`.
+
+The ledger checks a proposal in this order. It stops at the first error.
+There are two groups of errors.
+
+Proposal check errors. The ledger rejects the block and returns `Err(Proposal(error))`.
+The governance nonce does not change.
 
 | Error | Cause |
 |---|---|
-| `InvalidFormat` | The bytes are not a valid `SignedGovernanceProposal` message. |
 | `InvalidFormat` | The `payload` bytes are not a valid `GovernanceProposalPayload` message. |
 | `InvalidLabel` | The label is not `iroha.governance.v1.GovernanceProposalPayload`. |
+| `InvalidNonce` | The nonce is not the last governance nonce plus 1. |
 | `UnsignedProposal` | The proposal has no signatures. |
 | `NotEnoughVotes` | Half of the admins or fewer signed the proposal. |
-| `InvalidNonce` | The nonce is not the last governance nonce plus 1. |
 | `MissingKind` | The payload has no kind message. |
-| A kind error | See [admin.md](admin.md), [mint.md](mint.md), and the errors below. |
+
+Change errors. The ledger stores the block and the new governance nonce.
+The ledger returns `Ok(ProposalFailed(error))`. The admin list, the peer list, and the balances do not change.
+For the change errors of each kind, see [admin.md](admin.md), [mint.md](mint.md), and the table below.
 
 Peer errors:
 
@@ -118,10 +135,7 @@ Peer errors:
 | `NotPeer` | For `RemovePeer`: the key is not in the peer list. |
 | `LastPeer` | For `RemovePeer`: the key is the last peer. |
 
-A rejected proposal does not change the ledger or the governance nonce.
 
 ## Out of scope
 
-- Storage of proposals in the chain.
-  A node that applies the blocks again from the genesis does not get the proposal changes.
 - A time limit for a proposal.
