@@ -1,12 +1,12 @@
 syntax = "proto3";
 
-package iroha.v1;
+package spb.v1;
 
-import "iroha/transfer/v1/transaction.proto";
-import "iroha/governance/v1/governance.proto";
+import "spb/transfer/v1/transaction.proto";
+import "spb/governance/v1/governance.proto";
 
 message SignedTransactionList {
-    repeated iroha.transfer.v1.SignedTransaction transactions = 1;
+    repeated spb.transfer.v1.SignedTransaction transactions = 1;
 }
 
 message Block {
@@ -14,7 +14,7 @@ message Block {
     bytes previous_block_hash = 2;
     oneof content { // either transactions or proposals in a particular block 
         SignedTransactionList signed_transaction_list = 3;
-        iroha.governance.v1.SignedGovernanceProposal signed_governance_proposal = 4;
+        spb.governance.v1.SignedGovernanceProposal signed_governance_proposal = 4;
     }
 }
 

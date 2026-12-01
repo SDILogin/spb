@@ -5,10 +5,10 @@ fn main() {
         .protoc_executable(protoc)
         .compile_protos(
             &[
-                "proto/iroha/v1/block.proto",
-                "proto/iroha/v1/genesis.proto",
-                "proto/iroha/transfer/v1/transaction.proto",
-                "proto/iroha/governance/v1/governance.proto",
+                "proto/spb/v1/block.proto",
+                "proto/spb/v1/genesis.proto",
+                "proto/spb/transfer/v1/transaction.proto",
+                "proto/spb/governance/v1/governance.proto",
             ],
             &["proto"],
         )

@@ -6,21 +6,20 @@ mod test_support;
 use std::collections::{HashMap, HashSet};
 
 use crypto::{hash, verify_signature};
-use data_model::iroha::governance::v1::governance_proposal_payload::Kind;
-use data_model::iroha::governance::v1::{
+use data_model::spb::governance::v1::governance_proposal_payload::Kind;
+use data_model::spb::governance::v1::{
     AddAdmin, AddPeer, GovernanceProposalPayload, Mint, RemoveAdmin, RemovePeer,
     SignedGovernanceProposal,
 };
-use data_model::iroha::transfer::v1::SignedTransaction;
-use data_model::iroha::v1::block::Content;
-use data_model::iroha::v1::{Block, Genesis, SignedBlock, SignedTransactionList};
+use data_model::spb::transfer::v1::SignedTransaction;
+use data_model::spb::v1::block::Content;
+use data_model::spb::v1::{Block, Genesis, SignedBlock, SignedTransactionList};
 use prost::Message;
 
 use transaction::{ParsedTransaction, TransactionKind, parse_transaction};
 
-
-const PROPOSAL_LABEL: &[u8] = b"iroha.governance.v1.GovernanceProposalPayload";
-pub(crate) const TRANSFER_LABEL: &[u8] = b"iroha.transfer.v1.TransactionPayload";
+const PROPOSAL_LABEL: &[u8] = b"spb.governance.v1.GovernanceProposalPayload";
+pub(crate) const TRANSFER_LABEL: &[u8] = b"spb.transfer.v1.TransactionPayload";
 
 #[derive(Debug, PartialEq)]
 pub enum ProposalError {
@@ -505,9 +504,9 @@ mod tests {
         account_registration_kind, signed_transaction, transfer_kind, valid_payload,
     };
     use crypto::KeyPair;
-    use data_model::iroha::governance::v1::{AddAdmin, AdminSignature, Mint, RemoveAdmin};
-    use data_model::iroha::transfer::v1::TransactionPayload;
-    use data_model::iroha::v1::BlockSignature;
+    use data_model::spb::governance::v1::{AddAdmin, AdminSignature, Mint, RemoveAdmin};
+    use data_model::spb::transfer::v1::TransactionPayload;
+    use data_model::spb::v1::BlockSignature;
     use data_model::to_protobuf_bytes;
 
     fn block_signature(peer_key: &KeyPair, payload: &[u8]) -> BlockSignature {
@@ -1073,7 +1072,10 @@ mod tests {
             }),
         );
 
-        assert_eq!(propose(&mut ledger, &peer_key, proposal.clone()), Ok(BlockApplyResult::Applied));
+        assert_eq!(
+            propose(&mut ledger, &peer_key, proposal.clone()),
+            Ok(BlockApplyResult::Applied)
+        );
         assert_eq!(
             propose(&mut ledger, &peer_key, proposal),
             Err(BlockError::Proposal(ProposalError::InvalidNonce))
@@ -1094,7 +1096,9 @@ mod tests {
 
         assert_eq!(
             mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 1),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::BalanceOverflow))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::BalanceOverflow
+            ))
         );
         assert_eq!(ledger.balance(&admin_key.public_key()), u64::MAX);
         assert_eq!(
@@ -1131,7 +1135,9 @@ mod tests {
 
         assert_eq!(
             propose(&mut ledger, &peer_key, proposal),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidRecipient))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::InvalidRecipient
+            ))
         );
     }
 
@@ -1252,7 +1258,9 @@ mod tests {
 
         assert_eq!(
             mint(&mut ledger, &peer_key, &[&admin_key], &recipient_key, 10),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidRecipient))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::InvalidRecipient
+            ))
         );
     }
 
@@ -1273,7 +1281,9 @@ mod tests {
 
         assert_eq!(
             propose(&mut ledger, &peer_key, proposal.clone()),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidRecipient))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::InvalidRecipient
+            ))
         );
         assert_eq!(ledger.height(), 1);
         assert_eq!(ledger.governance_nonce, 1);
@@ -1530,7 +1540,9 @@ mod tests {
 
         assert_eq!(
             propose(&mut ledger, &peer_key, proposal),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidAdminKey))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::InvalidAdminKey
+            ))
         );
     }
 
@@ -1612,7 +1624,9 @@ mod tests {
 
         assert_eq!(
             propose(&mut ledger, &peer_key, proposal),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::InvalidAdminKey))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::InvalidAdminKey
+            ))
         );
     }
 
@@ -1715,7 +1729,9 @@ mod tests {
                 &[&admin_key, &new_admin_key],
                 &new_admin_key
             ),
-            Ok(BlockApplyResult::ProposalFailed(ProposalError::AdminAlreadyExists))
+            Ok(BlockApplyResult::ProposalFailed(
+                ProposalError::AdminAlreadyExists
+            ))
         );
     }
 
@@ -1734,7 +1750,10 @@ mod tests {
             }),
         );
 
-        assert_eq!(propose(&mut ledger, &peer_key, proposal.clone()), Ok(BlockApplyResult::Applied));
+        assert_eq!(
+            propose(&mut ledger, &peer_key, proposal.clone()),
+            Ok(BlockApplyResult::Applied)
+        );
         assert_eq!(
             propose(&mut ledger, &peer_key, proposal),
             Err(BlockError::Proposal(ProposalError::InvalidNonce))
@@ -1992,7 +2011,10 @@ mod tests {
             signed_block_bytes(block.encode_to_vec(), &[&peer_key])
         );
 
-        assert_eq!(ledger.apply_block(block_bytes.clone()), Ok(BlockApplyResult::Applied));
+        assert_eq!(
+            ledger.apply_block(block_bytes.clone()),
+            Ok(BlockApplyResult::Applied)
+        );
 
         assert_eq!(ledger.blocks.last(), Some(&block_bytes));
     }

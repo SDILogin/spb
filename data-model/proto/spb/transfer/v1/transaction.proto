@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package iroha.transfer.v1;
+package spb.transfer.v1;
 
 message Transfer {
     bytes recipient = 1; // 32-bytes public key (ed25519)
@@ -12,7 +12,7 @@ message AccountRegistration {
 }
 
 message TransactionPayload {
-    bytes label = 1; // iroha.transfer.v1.TransactionPayload  
+    bytes label = 1; // spb.transfer.v1.TransactionPayload  
     uint64 created_at_ms = 2; // unix timestamp in milliseconds
     bytes sender = 3; // 32-bytes public key (ed25519)
     uint64 nonce = 4;

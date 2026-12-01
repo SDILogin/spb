@@ -9,7 +9,7 @@ Use a `TransactionPayload` with the `Transfer` kind:
 
 | Field | Value |
 |---|---|
-| `label` | The bytes of the text `iroha.transfer.v1.TransactionPayload`. |
+| `label` | The bytes of the text `spb.transfer.v1.TransactionPayload`. |
 | `sender` | The sender public key (32 bytes). |
 | `nonce` | The last nonce of the sender plus 1. The first nonce of an account is 1. |
 | `created_at_ms` | The Unix time in milliseconds. |
@@ -53,7 +53,7 @@ The ledger checks a transfer in this order and stops at the first error:
 |---|---|
 | `HashMismatch` | The hash is not the Blake2b-256 hash of the payload bytes. |
 | `MalformedPayload` | The payload bytes are not a valid `TransactionPayload`. |
-| `InvalidLabel` | The label is not `iroha.transfer.v1.TransactionPayload`. See [governance.md](governance.md#label). |
+| `InvalidLabel` | The label is not `spb.transfer.v1.TransactionPayload`. See [governance.md](governance.md#label). |
 | `MissingKind` | The payload has no kind message. |
 | `ZeroAmount` | The amount is 0. |
 | `InvalidSender` | The sender is not 32 bytes. |

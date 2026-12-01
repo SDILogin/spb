@@ -2,8 +2,7 @@
 
 ## What is this?
 
-A small permissioned blockchain.
-It is a simple version of Hyperledger Iroha.
+A small permissioned blockchain, inspired by Hyperledger Iroha.
 It is a playground project for learning and testing ideas.
 
 ## Goal
@@ -19,16 +18,24 @@ Keep the code small and easy to read.
 
 ## Core features
 
-1. **Peers**: approved nodes that run the network.
-2. **Accounts**: users with keys. Each account signs its transactions.
-3. **Domains**: groups of accounts and assets.
-4. **Assets**: things that can be created, sent, and burned.
-5. **Roles and permissions**: rules about who can do what.
-6. **Transactions**: signed lists of instructions.
-7. **Blocks**: ordered groups of transactions, linked by hashes.
-8. **Consensus**: approved peers agree on the next block.
-9. **Queries**: read the current state of the chain.
-10. **Genesis block**: the first block. It sets the start state.
+Done:
+
+1. **Peers**: approved nodes that sign blocks. See [block.md](block.md).
+2. **Accounts**: users with keys. Each account has one balance and signs its transactions.
+3. **Admins**: the only role. Admins register accounts and vote on proposals. See [admin.md](admin.md).
+4. **Transactions**: signed messages. Each transaction has one kind: a transfer or an account registration.
+5. **Governance proposals**: changes to admins, peers, or money, approved by a majority of admins. See [governance.md](governance.md).
+6. **Blocks**: a list of transactions or one proposal, linked by hashes.
+7. **Genesis**: the first element of the chain. It is not a block. It sets the first admins and peers. See [genesis.md](genesis.md).
+
+Planned:
+
+1. **Domains**: groups of accounts and assets.
+2. **Assets**: more than one asset type, with burn.
+3. **Roles and permissions**: more roles than admin.
+4. **Consensus**: approved peers agree on the next block.
+5. **Queries**: read the state of the chain. Now the ledger gives only the balance and the height.
+6. **Node and network**: now the ledger is a library.
 
 ## Principles
 
@@ -39,7 +46,7 @@ Keep the code small and easy to read.
 
 ## Out of scope
 
-- No SDKs. Clients talk to the node directly.
+- No SDKs.
 - No custom serialization format.
 - No transaction fees.
 - No NPoS mode (Nominated Proof of Stake). Only the permissioned peer set is used.

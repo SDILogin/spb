@@ -11,11 +11,11 @@ See [block.md](block.md).
 ## Payload
 
 A proposal is a `GovernanceProposalPayload` message
-from the `iroha.governance.v1` package:
+from the `spb.governance.v1` package:
 
 | Field | Value |
 |---|---|
-| `label` | The bytes of the text `iroha.governance.v1.GovernanceProposalPayload`. |
+| `label` | The bytes of the text `spb.governance.v1.GovernanceProposalPayload`. |
 | `created_at_ms` | The Unix time in milliseconds. |
 | `sender` | Not used by the ledger. |
 | `nonce` | The last governance nonce plus 1. |
@@ -37,7 +37,7 @@ For example, an admin signs a transfer to Bob. The bytes decode as `AddAdmin` fo
 Bob can then send the transfer bytes and the admin signature as a proposal.
 
 The `label` field stops this.
-A transaction has the label `iroha.transfer.v1.TransactionPayload`.
+A transaction has the label `spb.transfer.v1.TransactionPayload`.
 The ledger rejects a proposal with any other label, even an empty label.
 
 ## Signatures
@@ -116,7 +116,7 @@ The governance nonce does not change.
 | Error | Cause |
 |---|---|
 | `InvalidFormat` | The `payload` bytes are not a valid `GovernanceProposalPayload` message. |
-| `InvalidLabel` | The label is not `iroha.governance.v1.GovernanceProposalPayload`. |
+| `InvalidLabel` | The label is not `spb.governance.v1.GovernanceProposalPayload`. |
 | `InvalidNonce` | The nonce is not the last governance nonce plus 1. |
 | `UnsignedProposal` | The proposal has no signatures. |
 | `NotEnoughVotes` | Half of the admins or fewer signed the proposal. |

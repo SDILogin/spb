@@ -1,7 +1,7 @@
 use crate::TRANSFER_LABEL;
 use crypto::{KeyPair, hash};
-use data_model::iroha::transfer::v1::transaction_payload::Kind;
-use data_model::iroha::transfer::v1::{
+use data_model::spb::transfer::v1::transaction_payload::Kind;
+use data_model::spb::transfer::v1::{
     AccountRegistration, SignedTransaction, TransactionPayload, Transfer,
 };
 

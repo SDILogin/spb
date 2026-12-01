@@ -1,6 +1,6 @@
 use crypto::{hash, verify_signature};
 
-use data_model::iroha::transfer::v1::{
+use data_model::spb::transfer::v1::{
     AccountRegistration, SignedTransaction, TransactionPayload, Transfer, transaction_payload::Kind,
 };
 use prost::Message;
@@ -257,7 +257,7 @@ mod tests {
     fn wrong_label() {
         let sender_key = KeyPair::generate();
         let transaction_payload = TransactionPayload {
-            label: b"iroha.governance.v1.GovernanceProposalPayload".to_vec(),
+            label: b"spb.governance.v1.GovernanceProposalPayload".to_vec(),
             ..valid_payload(&sender_key)
         };
 

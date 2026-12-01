@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package iroha.v1; 
+package spb.v1; 
 
 message Genesis {
     uint64 created_at_ms = 1; // unix timestamp in milliseconds

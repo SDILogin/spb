@@ -1,9 +1,9 @@
 syntax = "proto3";
 
-package iroha.governance.v1; 
+package spb.governance.v1; 
 
 message GovernanceProposalPayload {
-    bytes label = 1; // iroha.governance.v1.GovernanceProposalPayload  
+    bytes label = 1; // spb.governance.v1.GovernanceProposalPayload  
     uint64 created_at_ms = 2; // unix timestamp in milliseconds
     bytes sender = 3; // 32-bytes public key (ed25519)
     uint64 nonce = 4;
