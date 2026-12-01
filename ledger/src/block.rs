@@ -1,11 +1,14 @@
 use std::collections::HashSet;
 
-use crypto::verify_signature;
+use crypto::{hash, verify_signature};
+use data_model::spb::governance::v1::governance_proposal_payload::Kind;
 use data_model::spb::v1::block::Content;
 use data_model::spb::v1::{Block, SignedBlock};
 use prost::Message;
 
-use crate::{ProposalError, TransactionError};
+use crate::governance::proposal_kind_or_err;
+use crate::transaction::apply_transfers_or_err;
+use crate::{Ledger, ProposalError, TransactionError};
 
 #[derive(Debug, PartialEq)]
 pub enum BlockError {
@@ -103,6 +106,56 @@ pub(crate) fn content_or_err(
     };
 
     Ok(content)
+}
+
+impl Ledger {
+    pub fn apply_block(
+        &mut self,
+        signed_block_bytes: Vec<u8>,
+    ) -> Result<BlockApplyResult, BlockError> {
+        let signed_block = signed_block_or_err(&signed_block_bytes, &self.peers_pub_keys)?;
+        let content = content_or_err(&signed_block, self.height(), &self.last_block_hash)?;
+
+        match content {
+            Content::SignedTransactionList(signed_transaction_list) => {
+                self.account_id_to_account = apply_transfers_or_err(
+                    &signed_transaction_list,
+                    &self.account_id_to_account,
+                    &self.admins_pub_keys,
+                )?;
+
+                self.blocks.push(signed_block_bytes);
+                self.last_block_hash = hash(&signed_block.payload);
+                Ok(BlockApplyResult::Applied)
+            }
+
+            Content::SignedGovernanceProposal(signed_governance_proposal) => {
+                let proposal_kind = proposal_kind_or_err(
+                    &signed_governance_proposal,
+                    self.governance_nonce,
+                    &self.admins_pub_keys,
+                )?;
+
+                self.governance_nonce += 1;
+
+                let proposal_result = match proposal_kind {
+                    Kind::AddAdmin(add_admin) => self.add_admin_or_err(&add_admin),
+                    Kind::RemoveAdmin(remove_admin) => self.remove_admin_or_err(&remove_admin),
+                    Kind::AddPeer(add_peer) => self.add_peer_or_err(&add_peer),
+                    Kind::RemovePeer(remove_peer) => self.remove_peer_or_err(&remove_peer),
+                    Kind::Mint(mint) => self.mint_or_err(mint),
+                };
+
+                self.blocks.push(signed_block_bytes);
+                self.last_block_hash = hash(&signed_block.payload);
+
+                match proposal_result {
+                    Ok(()) => Ok(BlockApplyResult::Applied),
+                    Err(error) => Ok(BlockApplyResult::ProposalFailed(error)),
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
