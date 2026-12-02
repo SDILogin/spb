@@ -126,6 +126,13 @@ The ledger checks a block in this order. It stops at the first error.
 | `Transaction(error)` | The ledger rejects a transaction in the block. `error` gives the cause. |
 | `Proposal(error)` | The proposal fails the label, nonce, vote, or kind checks. `error` gives the cause. |
 
+## Read blocks
+
+`blocks_after(height)` gives the stored `SignedBlock` bytes of each block after `height`, in order.
+The bytes are the same bytes that the ledger received.
+For example, `blocks_after(0)` gives all blocks. It does not give the genesis.
+If `height` is the last height or more, the list is empty.
+
 ## Out of scope
 
 - Consensus: the steps that peers use to agree on the next block before they sign it.

@@ -43,6 +43,12 @@ pub enum BlockApplyResult {
     ProposalFailed(ProposalError),
 }
 
+impl Ledger {
+    pub fn blocks_after(&self, height: usize) -> Vec<Vec<u8>> {
+        self.blocks.iter().skip(height + 1).cloned().collect()
+    }
+}
+
 pub(crate) fn signed_block_or_err(
     signed_block_bytes: &[u8],
     peers_pub_keys: &HashSet<[u8; 32]>,
@@ -511,6 +517,53 @@ mod tests {
         );
 
         assert_eq!(ledger.blocks.last(), Some(&block_bytes));
+    }
+
+    #[test]
+    fn blocks_after_returns_later_blocks_in_order() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let mut ledger = funded_ledger(&[], &[&admin_key], &peer_key);
+        let first_block_bytes = signed_block_bytes(
+            block_at_height(&ledger, 1, signed_transaction_registration(&admin_key, 1))
+                .encode_to_vec(),
+            &[&peer_key],
+        );
+        assert_eq!(
+            ledger.apply_block(first_block_bytes.clone()),
+            Ok(BlockApplyResult::Applied)
+        );
+        let second_block_bytes = signed_block_bytes(
+            block_at_height(&ledger, 2, signed_transaction_registration(&admin_key, 2))
+                .encode_to_vec(),
+            &[&peer_key],
+        );
+        assert_eq!(
+            ledger.apply_block(second_block_bytes.clone()),
+            Ok(BlockApplyResult::Applied)
+        );
+
+        assert_eq!(
+            ledger.blocks_after(0),
+            vec![first_block_bytes, second_block_bytes.clone()]
+        );
+        assert_eq!(ledger.blocks_after(1), vec![second_block_bytes]);
+    }
+
+    #[test]
+    fn blocks_after_last_height_is_empty() {
+        let peer_key = KeyPair::generate();
+        let ledger = funded_ledger(&[], &[], &peer_key);
+
+        assert!(ledger.blocks_after(0).is_empty());
+    }
+
+    #[test]
+    fn blocks_after_height_past_end_is_empty() {
+        let peer_key = KeyPair::generate();
+        let ledger = funded_ledger(&[], &[], &peer_key);
+
+        assert!(ledger.blocks_after(10).is_empty());
     }
 
     #[test]

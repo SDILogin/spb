@@ -34,7 +34,7 @@ Planned:
 2. **Assets**: more than one asset type, with burn.
 3. **Roles and permissions**: more roles than admin.
 4. **Consensus**: approved peers agree on the next block.
-5. **Queries**: read the state of the chain. Now the ledger gives only the balance and the height.
+5. **Queries**: read the state of the chain. Now the ledger gives only the balance, the height, and the stored blocks.
 6. **Node and network**: now the ledger is a library.
 
 ## Principles
