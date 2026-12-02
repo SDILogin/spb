@@ -44,8 +44,13 @@ pub enum BlockApplyResult {
 }
 
 impl Ledger {
-    pub fn blocks_after(&self, height: usize) -> Vec<Vec<u8>> {
-        self.blocks.iter().skip(height + 1).cloned().collect()
+    pub fn blocks_after(&self, height: u64) -> Vec<Vec<u8>> {
+        let height = height as usize;
+        self.blocks
+            .iter()
+            .skip(height.saturating_add(1))
+            .cloned()
+            .collect()
     }
 }
 
@@ -564,6 +569,14 @@ mod tests {
         let ledger = funded_ledger(&[], &[], &peer_key);
 
         assert!(ledger.blocks_after(10).is_empty());
+    }
+
+    #[test]
+    fn blocks_after_max_height_is_empty() {
+        let peer_key = KeyPair::generate();
+        let ledger = funded_ledger(&[], &[], &peer_key);
+
+        assert!(ledger.blocks_after(u64::MAX).is_empty());
     }
 
     #[test]
