@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package spb.transport.v1;
+
+service PeerService {
+    rpc GetHeight(GetHeightRequest) returns (GetHeightResponse);
+} 
+
+message GetHeightRequest {
+    
+}
+
+message GetHeightResponse {
+    uint64 height = 1;
+}

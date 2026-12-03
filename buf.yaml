@@ -1,0 +1,7 @@
+version: v2
+modules:
+  - path: data-model/proto
+  - path: transport/proto
+lint:
+  use:
+    - STANDARD

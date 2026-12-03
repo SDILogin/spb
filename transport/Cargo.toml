@@ -1,0 +1,17 @@
+[package]
+name = "transport"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crypto = { version = "0.1.0", path = "../crypto" }
+data-model = { version = "0.1.0", path = "../data-model" }
+ledger = { version = "0.1.0", path = "../ledger" }
+prost = "0.14.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
+
+[build-dependencies]
+protoc-bin-vendored = "3.2.0"
+tonic-prost-build = "0.14.9"
