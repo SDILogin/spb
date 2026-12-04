@@ -38,6 +38,10 @@ impl Ledger {
             .get(account)
             .map_or(0, |state| state.balance)
     }
+
+    pub fn has_peer(&self, public_key: &[u8; 32]) -> bool {
+        self.peers_pub_keys.contains(public_key)
+    }
 }
 
 #[cfg(test)]
@@ -53,5 +57,14 @@ mod tests {
 
         assert_eq!(ledger.balance(&account_key.public_key()), 500);
         assert_eq!(ledger.balance(&KeyPair::generate().public_key()), 0);
+    }
+
+    #[test]
+    fn has_peer_returns_true_only_for_genesis_peers() {
+        let peer_key = KeyPair::generate();
+        let ledger = ledger_with_admins(&[], &peer_key);
+
+        assert!(ledger.has_peer(&peer_key.public_key()));
+        assert!(!ledger.has_peer(&KeyPair::generate().public_key()));
     }
 }

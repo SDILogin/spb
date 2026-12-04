@@ -18,6 +18,14 @@ pub fn verify_signature(
     verifying_key.verify_strict(message, &signature).is_ok()
 }
 
+pub fn read_private_key_from_file(
+    file: &std::path::Path,
+) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+    let file_content: String = std::fs::read_to_string(file)?;
+    let file_content_bytes: Vec<u8> = hex::decode(file_content.trim())?;
+    Ok(<[u8; 32]>::try_from(file_content_bytes.as_slice())?)
+}
+
 pub fn hash(bytes: &[u8]) -> [u8; HASH_LENGTH] {
     Blake2b::<U32>::digest(bytes).into()
 }

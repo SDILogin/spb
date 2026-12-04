@@ -6,6 +6,7 @@ It gives the start state of the ledger.
 The genesis is a `Genesis` message. It is not a `Block` and it is not a transaction.
 The genesis has no sender and no signature.
 The peer operators agree on the genesis bytes before the network starts.
+Use the `spb genesis` command to make the genesis file. See [cli.md](cli.md).
 
 ## Fields
 

@@ -23,17 +23,41 @@ The service name is `spb.transport.v1.PeerService`.
 | Environment variable | Value | Default |
 |---|---|---|
 | `SPB_LISTEN_ADDRESS` | The IP address and the port of the gRPC server. | `0.0.0.0:50051` |
+| `SPB_GENESIS_FILE` | The path of the genesis file. | No default. The variable is necessary. |
+| `SPB_PEER_PRIVATE_KEY_FILE` | The path of the private key file of the peer. | No default. The variable is necessary. |
+
+Use the `spb` command-line tool to make the genesis file and the key file. See [cli.md](cli.md).
+
+## Start
+
+At start, the peer does these steps:
+
+1. It reads the private key file and calculates its public key.
+2. It reads the genesis file and makes the ledger. See [genesis.md](genesis.md).
+3. It checks that its public key is in the peer list of the genesis.
+4. It starts the gRPC server.
+
+If one step fails, the peer stops and shows an error.
 
 ## Run in Docker
 
-Run these commands from the root folder of the repository:
+Put the genesis file and the key file in one folder, for example `network`.
+Then run these commands from the root folder of the repository:
 
 ```bash
 docker build -t spb-transport .
-docker run -d --name spb-peer -p 50051:50051 spb-transport
+docker run -d --name spb-peer -p 50051:50051 \
+  -v "$PWD/network:/config:ro" \
+  -e SPB_GENESIS_FILE=/config/genesis.bin \
+  -e SPB_PEER_PRIVATE_KEY_FILE=/config/peer1.key \
+  spb-transport
 ```
 
-The `-p` option connects port 50051 of the computer to port 50051 of the container.
+| Option | Meaning |
+|---|---|
+| `-p 50051:50051` | Connects port 50051 of the computer to port 50051 of the container. |
+| `-v "$PWD/network:/config:ro"` | Shows the `network` folder in the container as `/config`. The container cannot change the files. |
+| `-e` | Sets an environment variable in the container. |
 
 ## Call the service
 
