@@ -12,6 +12,16 @@ impl KeyPair {
         KeyPair { signing_key }
     }
 
+    pub fn from_secret_bytes(secret_bytes: &[u8; 32]) -> Self {
+        KeyPair {
+            signing_key: SigningKey::from_bytes(secret_bytes),
+        }
+    }
+
+    pub fn secret_bytes(&self) -> [u8; 32] {
+        self.signing_key.to_bytes()
+    }
+
     pub fn sign(&self, data: &[u8]) -> [u8; 64] {
         self.signing_key.sign(data).to_bytes()
     }
@@ -39,5 +49,13 @@ mod tests {
         let signature1 = key_pair.sign(data);
         let signature2 = key_pair.sign(data);
         assert_eq!(signature1, signature2);
+    }
+
+    #[test]
+    fn from_secret_bytes_restores_the_same_key_pair() {
+        let key_pair = KeyPair::generate();
+        let restored_key_pair = KeyPair::from_secret_bytes(&key_pair.secret_bytes());
+        assert_eq!(restored_key_pair.public_key(), key_pair.public_key());
+        assert_eq!(restored_key_pair.sign(b"test"), key_pair.sign(b"test"));
     }
 }
