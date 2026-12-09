@@ -42,7 +42,7 @@ fn read_peer_address_from_env() -> Result<SocketAddr, Box<dyn std::error::Error>
 fn read_peer_private_key_from_env() -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let text: String = std::env::var("SPB_PEER_PRIVATE_KEY_FILE")?;
     let file: &Path = Path::new(&text);
-    Ok(read_private_key_from_file(file)?)
+    read_private_key_from_file(file)
 }
 
 fn read_genesis_bytes_from_env() -> Result<Vec<u8>, Box<dyn std::error::Error>> {

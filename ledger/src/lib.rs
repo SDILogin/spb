@@ -33,6 +33,11 @@ impl Ledger {
         self.blocks.len() as u64 - 1
     }
 
+    pub fn block_at(&self, height: u64) -> Option<Vec<u8>> {
+        let index = usize::try_from(height).ok()?;
+        self.blocks.get(index).cloned()
+    }
+
     pub fn balance(&self, account: &[u8; 32]) -> u64 {
         self.account_id_to_account
             .get(account)
@@ -46,6 +51,7 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
+    use crate::Ledger;
     use crate::test_support::*;
     use crypto::KeyPair;
 
@@ -66,5 +72,27 @@ mod tests {
 
         assert!(ledger.has_peer(&peer_key.public_key()));
         assert!(!ledger.has_peer(&KeyPair::generate().public_key()));
+    }
+
+    #[test]
+    fn block_at_returns_stored_bytes_and_none_past_the_end() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let genesis = genesis_bytes(&[&admin_key], &[&peer_key]);
+        let mut ledger = Ledger::with_genesis(&genesis).expect("genesis is valid");
+        apply_in_next_block(
+            &mut ledger,
+            &peer_key,
+            signed_transaction_registration(&admin_key, 1),
+        )
+        .expect("block is valid");
+
+        assert_eq!(ledger.block_at(0), Some(genesis));
+        assert_eq!(
+            ledger.block_at(1),
+            ledger.blocks_after(0).into_iter().next()
+        );
+        assert_eq!(ledger.block_at(2), None);
+        assert_eq!(ledger.block_at(u64::MAX), None);
     }
 }

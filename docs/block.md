@@ -133,6 +133,10 @@ The bytes are the same bytes that the ledger received.
 For example, `blocks_after(0)` gives all blocks. It does not give the genesis.
 If `height` is the last height or more, the list is empty.
 
+`block_at(height)` gives the stored bytes at `height`.
+For height 0, it gives the genesis bytes. For a later height, it gives the `SignedBlock` bytes.
+If no block has this height, it gives `None`.
+
 ## Out of scope
 
 - Consensus: the steps that peers use to agree on the next block before they sign it.

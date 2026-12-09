@@ -11,12 +11,29 @@ The service name is `spb.transport.v1.PeerService`.
 | Call | Request | Response |
 |---|---|---|
 | `GetHeight` | `GetHeightRequest`. It has no fields. | `GetHeightResponse` |
+| `GetBlocks` | `GetBlocksRequest` | A stream of `GetBlocksResponse` messages. |
 
 `GetHeightResponse` has this field:
 
 | Field | Value |
 |---|---|
 | `height` | The height of the last block in the ledger of the peer. The genesis has height 0. See [block.md](block.md). |
+
+`GetBlocksRequest` has this field:
+
+| Field | Value |
+|---|---|
+| `height` | The peer sends the blocks after this height. It does not send the block at this height. |
+
+Each `GetBlocksResponse` has this field:
+
+| Field | Value |
+|---|---|
+| `block` | The `SignedBlock` bytes of one block. The bytes are the same bytes that the ledger received. |
+
+The peer sends the blocks in the order of their height.
+The stream does not contain the genesis.
+If `height` is the last height or more, the stream is empty.
 
 ## Configuration
 

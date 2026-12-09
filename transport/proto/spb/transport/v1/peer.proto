@@ -4,12 +4,21 @@ package spb.transport.v1;
 
 service PeerService {
     rpc GetHeight(GetHeightRequest) returns (GetHeightResponse);
-} 
-
-message GetHeightRequest {
-    
+    rpc GetBlocks(GetBlocksRequest) returns (stream GetBlocksResponse);
 }
+
+message GetHeightRequest {}
 
 message GetHeightResponse {
     uint64 height = 1;
+}
+
+// Gives the blocks after `height`, one block in each response.
+// The block at `height` is not in the stream.
+message GetBlocksRequest {
+    uint64 height = 1;
+}
+
+message GetBlocksResponse {
+    bytes block = 1;
 }

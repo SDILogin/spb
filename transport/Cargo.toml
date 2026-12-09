@@ -8,7 +8,8 @@ crypto = { version = "0.1.0", path = "../crypto" }
 data-model = { version = "0.1.0", path = "../data-model" }
 ledger = { version = "0.1.0", path = "../ledger" }
 prost = "0.14.4"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync"] }
+tokio-stream = "0.1.19"
 tonic = "0.14.9"
 tonic-prost = "0.14.9"
 
