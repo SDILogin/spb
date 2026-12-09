@@ -86,23 +86,7 @@ If one step fails, the peer stops and shows an error.
 
 ## Run in Docker
 
-Put the genesis file and the key file in one folder, for example `network`.
-Then run these commands from the root folder of the repository:
-
-```bash
-docker build -t spb-transport .
-docker run -d --name spb-peer -p 50051:50051 \
-  -v "$PWD/network:/config:ro" \
-  -e SPB_GENESIS_FILE=/config/genesis.bin \
-  -e SPB_PEER_PRIVATE_KEY_FILE=/config/peer1.key \
-  spb-transport
-```
-
-| Option | Meaning |
-|---|---|
-| `-p 50051:50051` | Connects port 50051 of the computer to port 50051 of the container. |
-| `-v "$PWD/network:/config:ro"` | Shows the `network` folder in the container as `/config`. The container cannot change the files. |
-| `-e` | Sets an environment variable in the container. |
+See [deploy.md](deploy.md).
 
 ## Call the service
 
