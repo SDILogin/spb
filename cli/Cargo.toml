@@ -11,5 +11,8 @@ path = "src/main.rs"
 clap = { version = "4.6.10", features = ["derive"] }
 crypto = { version = "0.1.0", path = "../crypto" }
 data-model = { version = "0.1.0", path = "../data-model" }
+transport = { version = "0.1.0", path = "../transport" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 hex = "0.4.3"
 prost = "0.14.4"
+tonic = "0.14.9"

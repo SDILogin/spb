@@ -218,6 +218,9 @@ dependencies = [
  "data-model",
  "hex",
  "prost",
+ "tokio",
+ "tonic",
+ "transport",
 ]
 
 [[package]]

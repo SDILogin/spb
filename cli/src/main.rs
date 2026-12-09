@@ -1,11 +1,16 @@
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use transport::spb::transport::v1::SubmitTransactionRequest;
+use transport::spb::transport::v1::peer_service_client::PeerServiceClient;
+
 use clap::{Parser, Subcommand};
 use crypto::{KeyPair, hash};
+use data_model::spb::transfer::v1::transaction_payload::Kind;
+use data_model::spb::transfer::v1::{AccountRegistration, SignedTransaction, TransactionPayload};
 use data_model::spb::v1::Genesis;
 use prost::Message;
 
@@ -51,6 +56,36 @@ enum Command {
     },
     /// Prints the content and the hash of a genesis file.
     ShowGenesis { file: PathBuf },
+    /// Writes a signed transaction payload to the file. Output file path taken from `out` param
+    RegisterAccount {
+        #[arg(long = "admin")]
+        admin_key: PathBuf,
+
+        #[arg(long = "account")]
+        account_pub_key_hex: String,
+
+        #[arg(long)]
+        nonce: u64,
+
+        #[arg(long)]
+        created_at_ms: Option<u64>,
+
+        #[arg(long)]
+        out: PathBuf,
+
+        /// Overwrites the file if it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Sends a signed transaction file to a peer.
+    Submit {
+        /// File with the signed transaction bytes.
+        #[arg(long)]
+        transaction: PathBuf,
+        /// URL of the peer, with the scheme. Example: http://localhost:50051.
+        #[arg(long)]
+        url: String,
+    },
 }
 
 fn main() {
@@ -98,7 +133,62 @@ fn run(command: Command) -> Result<(), String> {
             }
             println!("hash: {}", hex::encode(hash(&genesis_bytes)));
         }
+        Command::RegisterAccount {
+            admin_key,
+            account_pub_key_hex,
+            nonce,
+            created_at_ms,
+            out,
+            force,
+        } => {
+            let created_at_ms = created_at_ms.unwrap_or_else(current_time_ms);
+            let key_pair = read_key_pair(&admin_key)?;
+
+            let account = parse_32_bytes(&account_pub_key_hex)?.to_vec();
+            let account_registration = AccountRegistration { account };
+            let kind_account_registration = Kind::AccountRegistration(account_registration);
+            let transaction_payload = TransactionPayload {
+                label: b"spb.transfer.v1.TransactionPayload".to_vec(),
+                created_at_ms,
+                sender: key_pair.public_key().to_vec(),
+                nonce,
+                kind: Some(kind_account_registration),
+            };
+            let payload: Vec<u8> = transaction_payload.encode_to_vec();
+            let payload_hash = hash(&payload).to_vec();
+            let signature = key_pair.sign(&payload).to_vec();
+            let signed_transaction = SignedTransaction {
+                payload,
+                hash: payload_hash,
+                signature,
+            };
+            write_file(&out, &signed_transaction.encode_to_vec(), force)?;
+
+            println!("hash: {}", hex::encode(signed_transaction.hash));
+        }
+
+        Command::Submit { transaction, url } => {
+            tokio::runtime::Runtime::new()
+                .map_err(|error| format!("cannot start the async runtime: {error}"))?
+                .block_on(submit(url, &transaction))?;
+
+            println!("transaction accepted");
+        }
     }
+    Ok(())
+}
+
+async fn submit(url: String, file: &Path) -> Result<(), String> {
+    let transaction = fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let mut client = PeerServiceClient::connect(url.clone())
+        .await
+        .map_err(|error| format!("cannot connect to {url}: {error}"))?;
+
+    client
+        .submit_transaction(SubmitTransactionRequest { transaction })
+        .await
+        .map_err(|status| format!("{:?}: {}", status.code(), status.message()))?;
+
     Ok(())
 }
 
@@ -227,6 +317,84 @@ mod tests {
 
         assert!(second_write.is_err());
         assert_eq!(content, b"first");
+    }
+
+    #[test]
+    fn register_account_writes_a_signed_registration() {
+        let admin_key_path = temp_path("admin-key");
+        let out = temp_path("registration");
+        let admin_key = KeyPair::generate();
+        let account_key = KeyPair::generate().public_key();
+        write_file(
+            &admin_key_path,
+            hex::encode(admin_key.secret_bytes()).as_bytes(),
+            false,
+        )
+        .unwrap();
+
+        run(Command::RegisterAccount {
+            admin_key: admin_key_path.clone(),
+            account_pub_key_hex: hex::encode(account_key),
+            nonce: 7,
+            created_at_ms: Some(42),
+            out: out.clone(),
+            force: false,
+        })
+        .unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        std::fs::remove_file(&admin_key_path).unwrap();
+
+        let signed_transaction = SignedTransaction::decode(bytes.as_slice()).unwrap();
+        let payload = TransactionPayload::decode(signed_transaction.payload.as_slice()).unwrap();
+        let signature = <[u8; 64]>::try_from(signed_transaction.signature.as_slice()).unwrap();
+        assert_eq!(
+            signed_transaction.hash,
+            hash(&signed_transaction.payload).to_vec()
+        );
+        assert!(crypto::verify_signature(
+            &admin_key.public_key(),
+            &signed_transaction.payload,
+            &signature
+        ));
+        assert_eq!(
+            payload.label,
+            b"spb.transfer.v1.TransactionPayload".to_vec()
+        );
+        assert_eq!(payload.created_at_ms, 42);
+        assert_eq!(payload.sender, admin_key.public_key().to_vec());
+        assert_eq!(payload.nonce, 7);
+        assert_eq!(
+            payload.kind,
+            Some(Kind::AccountRegistration(AccountRegistration {
+                account: account_key.to_vec()
+            }))
+        );
+    }
+
+    #[test]
+    fn register_account_with_invalid_account_writes_no_file() {
+        let admin_key_path = temp_path("admin-key-invalid-account");
+        let out = temp_path("registration-invalid-account");
+        write_file(
+            &admin_key_path,
+            hex::encode(KeyPair::generate().secret_bytes()).as_bytes(),
+            false,
+        )
+        .unwrap();
+
+        let result = run(Command::RegisterAccount {
+            admin_key: admin_key_path.clone(),
+            account_pub_key_hex: "abcd".to_string(),
+            nonce: 1,
+            created_at_ms: None,
+            out: out.clone(),
+            force: false,
+        });
+        std::fs::remove_file(&admin_key_path).unwrap();
+
+        assert!(result.is_err());
+        assert!(!out.exists());
     }
 
     #[test]
