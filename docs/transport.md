@@ -13,6 +13,7 @@ The service name is `spb.transport.v1.PeerService`.
 | `SubmitTransaction` | `SubmitTransactionRequest` | `SubmitTransactionResponse`. It has no fields. |
 | `GetHeight` | `GetHeightRequest`. It has no fields. | `GetHeightResponse` |
 | `GetBlocks` | `GetBlocksRequest` | A stream of `GetBlocksResponse` messages. |
+| `GetAccount` | `GetAccountRequest` | `GetAccountResponse` |
 
 `SubmitTransactionRequest` has this field:
 
@@ -62,6 +63,30 @@ Each `GetBlocksResponse` has this field:
 The peer sends the blocks in the order of their height.
 The stream does not contain the genesis.
 If `height` is the last height or more, the stream is empty.
+
+`GetAccountRequest` has this field:
+
+| Field | Value |
+|---|---|
+| `address` | The public key of the account (32 bytes). |
+
+`GetAccountResponse` has these fields:
+
+| Field | Value |
+|---|---|
+| `nonce` | The last nonce of the account. A new account has nonce 0. See [transfer.md](transfer.md). |
+| `balance` | The balance of the account. |
+
+The peer returns one of these results:
+
+| Result | Cause |
+|---|---|
+| OK | The ledger has the account. |
+| `INVALID_ARGUMENT` | The address is not 32 bytes. |
+| `NOT_FOUND` | The ledger has no account with this address. |
+
+Any client can read any account. The call does not check a signature.
+All transfers are also visible to any client through `GetBlocks`.
 
 ## Configuration
 

@@ -6,6 +6,7 @@ service PeerService {
     rpc SubmitTransaction(SubmitTransactionRequest) returns (SubmitTransactionResponse);
     rpc GetHeight(GetHeightRequest) returns (GetHeightResponse);
     rpc GetBlocks(GetBlocksRequest) returns (stream GetBlocksResponse);
+    rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
 }
 
 message GetHeightRequest {}
@@ -30,4 +31,13 @@ message SubmitTransactionRequest {
 
 message SubmitTransactionResponse {
     
+}
+
+message GetAccountRequest {
+    bytes address = 1;
+}
+
+message GetAccountResponse {
+    uint64 nonce = 1;
+    uint64 balance = 2;
 }

@@ -628,8 +628,8 @@ mod tests {
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 30, 1),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&sender_key.public_key()), 70);
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 30);
+        assert_eq!(ledger.balance(&sender_key.public_key()), Some(70));
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(30));
     }
 
     #[test]
@@ -643,8 +643,8 @@ mod tests {
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 100, 1),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&sender_key.public_key()), 0);
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 100);
+        assert_eq!(ledger.balance(&sender_key.public_key()), Some(0));
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(100));
     }
 
     #[test]
@@ -660,8 +660,8 @@ mod tests {
                 TransactionError::InsufficientBalance
             ))
         );
-        assert_eq!(ledger.balance(&sender_key.public_key()), 50);
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
+        assert_eq!(ledger.balance(&sender_key.public_key()), Some(50));
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(0));
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 50, 1),
             Ok(BlockApplyResult::Applied)
@@ -701,8 +701,8 @@ mod tests {
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 1, 1),
             Err(BlockError::Transaction(TransactionError::BalanceOverflow))
         );
-        assert_eq!(ledger.balance(&sender_key.public_key()), 100);
-        assert_eq!(ledger.balance(&recipient_key.public_key()), u64::MAX);
+        assert_eq!(ledger.balance(&sender_key.public_key()), Some(100));
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(u64::MAX));
         assert_eq!(
             transfer(&mut ledger, &peer_key, &sender_key, &other_key, 1, 1),
             Ok(BlockApplyResult::Applied)
@@ -832,8 +832,8 @@ mod tests {
             transfer(&mut ledger, &peer_key, &admin_key, &recipient_key, 30, 1),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 70);
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 30);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(70));
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(30));
     }
 
     #[test]
@@ -847,12 +847,12 @@ mod tests {
             register(&mut ledger, &peer_key, &admin_key, &account_key, 1),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&account_key.public_key()), 0);
+        assert_eq!(ledger.balance(&account_key.public_key()), Some(0));
         assert_eq!(
             mint(&mut ledger, &peer_key, &[&admin_key], &account_key, 10),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&account_key.public_key()), 10);
+        assert_eq!(ledger.balance(&account_key.public_key()), Some(10));
     }
 
     #[test]
@@ -887,7 +887,7 @@ mod tests {
                 TransactionError::AccountAlreadyRegistered
             ))
         );
-        assert_eq!(ledger.balance(&account_key.public_key()), 100);
+        assert_eq!(ledger.balance(&account_key.public_key()), Some(100));
         assert_eq!(
             register(&mut ledger, &peer_key, &admin_key, &other_account_key, 1),
             Ok(BlockApplyResult::Applied)
@@ -922,6 +922,6 @@ mod tests {
             transfer(&mut ledger, &peer_key, &sender_key, &recipient_key, 10, 1),
             Err(BlockError::Transaction(TransactionError::InvalidRecipient))
         );
-        assert_eq!(ledger.balance(&sender_key.public_key()), 100);
+        assert_eq!(ledger.balance(&sender_key.public_key()), Some(100));
     }
 }

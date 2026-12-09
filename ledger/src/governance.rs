@@ -189,7 +189,7 @@ mod tests {
             mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 100),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 100);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(100));
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
             mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 50),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 150);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(150));
     }
 
     #[test]
@@ -221,7 +221,7 @@ mod tests {
             mint(&mut ledger, &peer_key, &[&user_key], &recipient_key, 10),
             Err(BlockError::Proposal(ProposalError::NotEnoughVotes))
         );
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(0));
         assert_eq!(
             transfer(&mut ledger, &peer_key, &user_key, &recipient_key, 10, 1),
             Ok(BlockApplyResult::Applied)
@@ -243,8 +243,8 @@ mod tests {
             mint(&mut ledger, &peer_key, &[&admin_key], &recipient_key, 100),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 5);
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 100);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(5));
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(100));
     }
 
     #[test]
@@ -292,7 +292,7 @@ mod tests {
             propose(&mut ledger, &peer_key, proposal),
             Err(BlockError::Proposal(ProposalError::InvalidNonce))
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 100);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(100));
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
                 ProposalError::BalanceOverflow
             ))
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), u64::MAX);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(u64::MAX));
         assert_eq!(
             transfer(&mut ledger, &peer_key, &admin_key, &recipient_key, 1, 1),
             Ok(BlockApplyResult::Applied)
@@ -399,7 +399,7 @@ mod tests {
             propose(&mut ledger, &peer_key, proposal),
             Err(BlockError::Proposal(ProposalError::InvalidNonce))
         );
-        assert_eq!(ledger.balance(&recipient_key.public_key()), 0);
+        assert_eq!(ledger.balance(&recipient_key.public_key()), Some(0));
     }
 
     #[test]
@@ -428,7 +428,7 @@ mod tests {
             ),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&new_admin_key.public_key()), 10);
+        assert_eq!(ledger.balance(&new_admin_key.public_key()), Some(10));
     }
 
     #[test]
@@ -589,7 +589,7 @@ mod tests {
             ),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&new_admin_key.public_key()), 10);
+        assert_eq!(ledger.balance(&new_admin_key.public_key()), Some(10));
     }
 
     #[test]
@@ -662,7 +662,7 @@ mod tests {
             Ok(BlockApplyResult::Applied)
         );
 
-        assert_eq!(ledger.balance(&removed_admin_key.public_key()), 100);
+        assert_eq!(ledger.balance(&removed_admin_key.public_key()), Some(100));
         assert_eq!(
             transfer(
                 &mut ledger,
@@ -674,7 +674,7 @@ mod tests {
             ),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 40);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(40));
     }
 
     #[test]

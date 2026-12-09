@@ -20,6 +20,8 @@ cargo run -p cli -- <COMMAND>
 | `spb show-genesis <FILE>` | Reads a genesis file. | The time, the admin keys, the peer keys, and the genesis hash. |
 | `spb register-account --admin <KEY_FILE> --account <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Makes an account registration. The admin signs it. Writes the `SignedTransaction` bytes to `<FILE>`. | The transaction hash in hex. |
 | `spb submit --transaction <FILE> --url <URL>` | Sends a transaction file to a peer. See [transport.md](transport.md). | `transaction accepted` when the peer applied the transaction. |
+| `spb balance --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The balance of the account. |
+| `spb nonce --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The last nonce of the account. Use this value plus 1 as the next `--nonce`. |
 
 ## Options
 
@@ -28,6 +30,7 @@ cargo run -p cli -- <COMMAND>
 | `--peer <HEX>` | The public key of a peer. Use the option one time for each peer. The genesis must have one or more peers. |
 | `--admin <HEX>` | In `genesis`: the public key of an admin. Use the option one time for each admin. Admins are optional. |
 | `--admin <KEY_FILE>` | In `register-account`: the private key file of the admin that signs the transaction. |
+| `--key <KEY_FILE>` | In `pubkey`, `balance`, and `nonce`: a private key file. `balance` and `nonce` use only its public key. |
 | `--account <HEX>` | The public key of the new account. |
 | `--nonce <N>` | The last nonce of the admin plus 1. The first nonce of an account is 1. See [transfer.md](transfer.md). |
 | `--created-at-ms <MS>` | The time of the genesis or of the transaction in Unix milliseconds. The default is the current time. |
@@ -96,4 +99,16 @@ For example, if the same file is sent two times, the second time gives this erro
 
 ```
 error: InvalidArgument: invalid transaction: InvalidNonce
+```
+
+Read the last nonce of the admin from the peer. The next transaction uses this value plus 1:
+
+```bash
+spb nonce --key network/admin.key --url http://localhost:50051
+```
+
+If the peer has no account for the key, the tool shows this error:
+
+```
+error: NotFound: account not found
 ```

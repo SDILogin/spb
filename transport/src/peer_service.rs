@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use crate::spb::transport::v1::peer_service_server::PeerService;
 use crate::spb::transport::v1::{
-    GetBlocksRequest, GetBlocksResponse, GetHeightRequest, GetHeightResponse,
-    SubmitTransactionRequest, SubmitTransactionResponse,
+    GetAccountRequest, GetAccountResponse, GetBlocksRequest, GetBlocksResponse, GetHeightRequest,
+    GetHeightResponse, SubmitTransactionRequest, SubmitTransactionResponse,
 };
 use crypto::KeyPair;
 use data_model::spb::v1::SignedTransactionList;
@@ -116,5 +116,25 @@ impl PeerService for SpbTransport {
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn get_account(
+        &self,
+        request: tonic::Request<GetAccountRequest>,
+    ) -> Result<Response<GetAccountResponse>, Status> {
+        let get_account_request = request.into_inner();
+        let Ok(address) = <[u8; 32]>::try_from(get_account_request.address) else {
+            return Err(Status::invalid_argument(
+                "invalid address: the address must be 32 bytes",
+            ));
+        };
+
+        let ledger = self.ledger.read().await;
+        let Some(balance) = ledger.balance(&address) else {
+            return Err(Status::not_found("account not found"));
+        };
+        let nonce = ledger.nonce(&address);
+        let response = GetAccountResponse { nonce, balance };
+        Ok(Response::new(response))
     }
 }

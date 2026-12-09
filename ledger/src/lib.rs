@@ -42,10 +42,16 @@ impl Ledger {
         self.last_block_hash
     }
 
-    pub fn balance(&self, account: &[u8; 32]) -> u64 {
+    pub fn balance(&self, account: &[u8; 32]) -> Option<u64> {
         self.account_id_to_account
             .get(account)
-            .map_or(0, |state| state.balance)
+            .map(|account_state| account_state.balance)
+    }
+
+    pub fn nonce(&self, account: &[u8; 32]) -> u64 {
+        self.account_id_to_account
+            .get(account)
+            .map_or(0, |state| state.nonce)
     }
 
     pub fn has_peer(&self, public_key: &[u8; 32]) -> bool {
@@ -67,8 +73,26 @@ mod tests {
         let account_key = KeyPair::generate();
         let ledger = funded_ledger(&[(&account_key, 500)], &[], &peer_key);
 
-        assert_eq!(ledger.balance(&account_key.public_key()), 500);
-        assert_eq!(ledger.balance(&KeyPair::generate().public_key()), 0);
+        assert_eq!(ledger.balance(&account_key.public_key()), Some(500));
+        assert_eq!(ledger.balance(&KeyPair::generate().public_key()), None);
+    }
+
+    #[test]
+    fn nonce_is_the_last_nonce_of_the_account() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let mut ledger = ledger_with_admins(&[&admin_key], &peer_key);
+
+        assert_eq!(ledger.nonce(&admin_key.public_key()), 0);
+        apply_in_next_block(
+            &mut ledger,
+            &peer_key,
+            signed_transaction_registration(&admin_key, 1),
+        )
+        .expect("block is valid");
+
+        assert_eq!(ledger.nonce(&admin_key.public_key()), 1);
+        assert_eq!(ledger.nonce(&KeyPair::generate().public_key()), 0);
     }
 
     #[test]

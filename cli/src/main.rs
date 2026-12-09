@@ -4,8 +4,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use transport::spb::transport::v1::SubmitTransactionRequest;
 use transport::spb::transport::v1::peer_service_client::PeerServiceClient;
+use transport::spb::transport::v1::{
+    GetAccountRequest, GetAccountResponse, SubmitTransactionRequest,
+};
 
 use clap::{Parser, Subcommand};
 use crypto::{KeyPair, hash};
@@ -82,6 +84,24 @@ enum Command {
         /// File with the signed transaction bytes.
         #[arg(long)]
         transaction: PathBuf,
+        /// URL of the peer, with the scheme. Example: http://localhost:50051.
+        #[arg(long)]
+        url: String,
+    },
+    /// Prints the balance of the account of a private key file.
+    Balance {
+        /// Private key file of the account.
+        #[arg(long)]
+        key: PathBuf,
+        /// URL of the peer, with the scheme. Example: http://localhost:50051.
+        #[arg(long)]
+        url: String,
+    },
+    /// Prints the last nonce of the account of a private key file.
+    Nonce {
+        /// Private key file of the account.
+        #[arg(long)]
+        key: PathBuf,
         /// URL of the peer, with the scheme. Example: http://localhost:50051.
         #[arg(long)]
         url: String,
@@ -174,8 +194,43 @@ fn run(command: Command) -> Result<(), String> {
 
             println!("transaction accepted");
         }
+
+        Command::Balance { key, url } => {
+            let balance = tokio::runtime::Runtime::new()
+                .map_err(|error| format!("cannot start the async runtime: {error}"))?
+                .block_on(get_account_info(url, &key))?
+                .balance;
+
+            println!("{balance}");
+        }
+
+        Command::Nonce { key, url } => {
+            let nonce = tokio::runtime::Runtime::new()
+                .map_err(|error| format!("cannot start the async runtime: {error}"))?
+                .block_on(get_account_info(url, &key))?
+                .nonce;
+
+            println!("{nonce}");
+        }
     }
     Ok(())
+}
+
+async fn get_account_info(url: String, key: &Path) -> Result<GetAccountResponse, String> {
+    let key_pair = read_key_pair(key)?;
+    let address: [u8; 32] = key_pair.public_key();
+    let mut client = PeerServiceClient::connect(url.clone())
+        .await
+        .map_err(|error| format!("cannot connect to {url}: {error}"))?;
+
+    let request = GetAccountRequest {
+        address: address.to_vec(),
+    };
+    client
+        .get_account(request)
+        .await
+        .map(|response| response.into_inner())
+        .map_err(|status| format!("{:?}: {}", status.code(), status.message()))
 }
 
 async fn submit(url: String, file: &Path) -> Result<(), String> {

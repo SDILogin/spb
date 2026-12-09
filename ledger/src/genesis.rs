@@ -69,7 +69,7 @@ mod tests {
             mint(&mut ledger, &peer_key, &[&admin_key], &admin_key, 10),
             Ok(BlockApplyResult::Applied)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 10);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(10));
     }
 
     #[test]

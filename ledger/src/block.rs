@@ -300,7 +300,7 @@ mod tests {
             )),
             Err(BlockError::InvalidHeight)
         );
-        assert_eq!(ledger.balance(&admin_key.public_key()), 0);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(0));
         assert_eq!(
             ledger.apply_block(signed_block_bytes(
                 block_at_height(&ledger, 1, signed_transaction_registration(&admin_key, 1))
@@ -473,7 +473,7 @@ mod tests {
         );
 
         assert_eq!(ledger.height(), 0);
-        assert_eq!(ledger.balance(&admin_key.public_key()), 0);
+        assert_eq!(ledger.balance(&admin_key.public_key()), Some(0));
         assert_eq!(
             ledger.apply_block(signed_block_bytes(
                 block_at_height(&ledger, 1, signed_transaction_registration(&admin_key, 1))
