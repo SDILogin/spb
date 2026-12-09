@@ -38,6 +38,10 @@ impl Ledger {
         self.blocks.get(index).cloned()
     }
 
+    pub fn last_block_hash(&self) -> [u8; 32] {
+        self.last_block_hash
+    }
+
     pub fn balance(&self, account: &[u8; 32]) -> u64 {
         self.account_id_to_account
             .get(account)
@@ -53,7 +57,9 @@ impl Ledger {
 mod tests {
     use crate::Ledger;
     use crate::test_support::*;
-    use crypto::KeyPair;
+    use crypto::{KeyPair, hash};
+    use data_model::spb::v1::SignedBlock;
+    use prost::Message;
 
     #[test]
     fn funded_balance_is_readable() {
@@ -94,5 +100,27 @@ mod tests {
         );
         assert_eq!(ledger.block_at(2), None);
         assert_eq!(ledger.block_at(u64::MAX), None);
+    }
+
+    #[test]
+    fn last_block_hash_is_the_genesis_hash_then_the_payload_hash_of_the_last_block() {
+        let peer_key = KeyPair::generate();
+        let admin_key = KeyPair::generate();
+        let genesis = genesis_bytes(&[&admin_key], &[&peer_key]);
+        let mut ledger = Ledger::with_genesis(&genesis).expect("genesis is valid");
+
+        assert_eq!(ledger.last_block_hash(), hash(&genesis));
+
+        apply_in_next_block(
+            &mut ledger,
+            &peer_key,
+            signed_transaction_registration(&admin_key, 1),
+        )
+        .expect("block is valid");
+        let stored_block = ledger.block_at(1).expect("block 1 is stored");
+        let signed_block =
+            SignedBlock::decode(stored_block.as_slice()).expect("stored block is valid");
+
+        assert_eq!(ledger.last_block_hash(), hash(&signed_block.payload));
     }
 }

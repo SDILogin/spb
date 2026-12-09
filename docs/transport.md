@@ -10,8 +10,36 @@ The service name is `spb.transport.v1.PeerService`.
 
 | Call | Request | Response |
 |---|---|---|
+| `SubmitTransaction` | `SubmitTransactionRequest` | `SubmitTransactionResponse`. It has no fields. |
 | `GetHeight` | `GetHeightRequest`. It has no fields. | `GetHeightResponse` |
 | `GetBlocks` | `GetBlocksRequest` | A stream of `GetBlocksResponse` messages. |
+
+`SubmitTransactionRequest` has this field:
+
+| Field | Value |
+|---|---|
+| `transaction` | The encoded `SignedTransaction` bytes. See [transfer.md](transfer.md) and [account_registration.md](account_registration.md). |
+
+When a peer receives a transaction, it does these steps:
+
+1. It makes the next block with only this transaction.
+2. It signs the `payload` bytes of the block with its private key.
+3. It applies the block to its ledger. See [block.md](block.md).
+
+The peer applies one block at a time.
+If two transactions arrive at the same time, the second waits for the first block.
+
+The ledger accepts a block only if more than half of the peers signed it.
+The peer adds only its own signature.
+Thus the ledger accepts the block only if the genesis has one peer.
+
+The peer returns one of these results:
+
+| Result | Cause |
+|---|---|
+| OK | The ledger stored the block. |
+| `INVALID_ARGUMENT` | The bytes are not a valid `SignedTransaction` message, or the ledger rejected the transaction. The message gives the cause, for example `InvalidNonce`. |
+| `INTERNAL` | The ledger rejected the block for a different cause, for example `NotEnoughSignatures`. |
 
 `GetHeightResponse` has this field:
 

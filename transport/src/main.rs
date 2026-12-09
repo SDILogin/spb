@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !ledger.has_peer(&peer_public_key) {
         return Err("the peer key is not in the genesis peer list".into());
     }
-    let spb_transport = SpbTransport::with_ledger(ledger);
+    let spb_transport = SpbTransport::with_ledger(ledger, peer_key_pair);
 
     tonic::transport::Server::builder()
         .add_service(PeerServiceServer::new(spb_transport))

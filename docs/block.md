@@ -137,6 +137,9 @@ If `height` is the last height or more, the list is empty.
 For height 0, it gives the genesis bytes. For a later height, it gives the `SignedBlock` bytes.
 If no block has this height, it gives `None`.
 
+`last_block_hash()` gives the hash of the last block. If the ledger has no blocks, it gives the hash of the genesis.
+Use this hash as `previous_block_hash` of the next block.
+
 ## Out of scope
 
 - Consensus: the steps that peers use to agree on the next block before they sign it.

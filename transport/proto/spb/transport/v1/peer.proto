@@ -3,6 +3,7 @@ syntax = "proto3";
 package spb.transport.v1;
 
 service PeerService {
+    rpc SubmitTransaction(SubmitTransactionRequest) returns (SubmitTransactionResponse);
     rpc GetHeight(GetHeightRequest) returns (GetHeightResponse);
     rpc GetBlocks(GetBlocksRequest) returns (stream GetBlocksResponse);
 }
@@ -21,4 +22,12 @@ message GetBlocksRequest {
 
 message GetBlocksResponse {
     bytes block = 1;
+}
+
+message SubmitTransactionRequest {
+    bytes transaction = 1;
+}
+
+message SubmitTransactionResponse {
+    
 }

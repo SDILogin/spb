@@ -1,22 +1,31 @@
+use data_model::spb::transfer::v1::SignedTransaction;
+use prost::Message;
 use std::sync::Arc;
 
 use crate::spb::transport::v1::peer_service_server::PeerService;
 use crate::spb::transport::v1::{
     GetBlocksRequest, GetBlocksResponse, GetHeightRequest, GetHeightResponse,
+    SubmitTransactionRequest, SubmitTransactionResponse,
 };
-use ledger::Ledger;
+use crypto::KeyPair;
+use data_model::spb::v1::SignedTransactionList;
+use data_model::spb::v1::block::Content;
+use data_model::spb::v1::{Block, BlockSignature, SignedBlock};
+use ledger::{BlockError, Ledger};
 use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Response, Status};
 
 pub struct SpbTransport {
     ledger: Arc<RwLock<Ledger>>,
+    peer_key_pair: KeyPair,
 }
 
 impl SpbTransport {
-    pub fn with_ledger(ledger: Ledger) -> SpbTransport {
+    pub fn with_ledger(ledger: Ledger, peer_key_pair: KeyPair) -> SpbTransport {
         SpbTransport {
             ledger: Arc::new(RwLock::new(ledger)),
+            peer_key_pair,
         }
     }
 }
@@ -24,6 +33,53 @@ impl SpbTransport {
 #[tonic::async_trait]
 impl PeerService for SpbTransport {
     type GetBlocksStream = ReceiverStream<Result<GetBlocksResponse, Status>>;
+
+    async fn submit_transaction(
+        &self,
+        request: tonic::Request<SubmitTransactionRequest>,
+    ) -> Result<tonic::Response<SubmitTransactionResponse>, tonic::Status> {
+        let mut ledger = self.ledger.write().await;
+        let submit_transaction_request: SubmitTransactionRequest = request.into_inner();
+        let peer_public_key: [u8; 32] = self.peer_key_pair.public_key();
+        let current_height: u64 = ledger.height();
+        let previous_block_hash: [u8; 32] = ledger.last_block_hash();
+        let Ok(transaction) =
+            SignedTransaction::decode(submit_transaction_request.transaction.as_slice())
+        else {
+            return Err(tonic::Status::invalid_argument("invalid transaction bytes"));
+        };
+        let new_block_transactions: SignedTransactionList = SignedTransactionList {
+            transactions: vec![transaction],
+        };
+        let new_block: Block = Block {
+            height: current_height + 1,
+            previous_block_hash: previous_block_hash.to_vec(),
+            content: Some(Content::SignedTransactionList(new_block_transactions)),
+        };
+        let new_block_bytes = new_block.encode_to_vec();
+        let signature: [u8; 64] = self.peer_key_pair.sign(&new_block_bytes);
+        let new_block_signature = BlockSignature {
+            public_key: peer_public_key.to_vec(),
+            signature: signature.to_vec(),
+        };
+        let signed_block = SignedBlock {
+            payload: new_block_bytes,
+            signatures: vec![new_block_signature],
+        };
+        let signed_block_bytes = signed_block.encode_to_vec();
+        let apply_block_result = ledger.apply_block(signed_block_bytes);
+        match apply_block_result {
+            Ok(_) => Ok(tonic::Response::new(SubmitTransactionResponse {})),
+            Err(BlockError::Transaction(transaction_error)) => {
+                Err(tonic::Status::invalid_argument(format!(
+                    "invalid transaction: {transaction_error:?}"
+                )))
+            }
+            Err(block_error) => Err(tonic::Status::internal(format!(
+                "the peer made an invalid block: {block_error:?}"
+            ))),
+        }
+    }
 
     async fn get_height(
         &self,
