@@ -54,6 +54,10 @@ impl Ledger {
             .map_or(0, |state| state.nonce)
     }
 
+    pub fn governance_nonce(&self) -> u64 {
+        self.governance_nonce
+    }
+
     pub fn has_peer(&self, public_key: &[u8; 32]) -> bool {
         self.peers_pub_keys.contains(public_key)
     }

@@ -1,7 +1,7 @@
 # Command-line tool
 
 The `spb` command-line tool makes keys, the genesis file, and signed transactions.
-It also sends signed transactions to a peer.
+It also creates and signs governance proposals, submits transactions and proposals, and reads peer state.
 The `cli` crate has the tool.
 
 Build and run the tool:
@@ -19,9 +19,13 @@ cargo run -p cli -- <COMMAND>
 | `spb genesis --peer <HEX> [--admin <HEX>] [--created-at-ms <MS>] --out <FILE>` | Makes the genesis and writes its bytes to `<FILE>`. | The genesis hash in hex. |
 | `spb show-genesis <FILE>` | Reads a genesis file. | The time, the admin keys, the peer keys, and the genesis hash. |
 | `spb register-account --admin <KEY_FILE> --account <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Makes an account registration. The admin signs it. Writes the `SignedTransaction` bytes to `<FILE>`. | The transaction hash in hex. |
-| `spb submit --transaction <FILE> --url <URL>` | Sends a transaction file to a peer. See [transport.md](transport.md). | `transaction accepted` when the peer applied the transaction. |
+| `spb submit-transaction --transaction <FILE> --url <URL>` | Sends a transaction file to a peer. See [transport.md](transport.md). | `transaction accepted` when the peer applied the transaction. |
 | `spb balance --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The balance of the account. |
 | `spb nonce --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The last nonce of the account. Use this value plus 1 as the next `--nonce`. |
+| `spb governance-nonce --url <URL>` | Reads the shared governance nonce. | The last governance nonce. |
+| `spb create-proposal --type mint --key <KEY_FILE> --recipient <HEX> --amount <N> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned [mint proposal](mint.md). | `mint proposal generated` |
+| `spb sign-proposal --proposal <FILE> --key <KEY_FILE> --out <FILE>` | Adds an admin signature to the existing signatures. | No output on success. |
+| `spb submit-proposal --proposal <FILE> --url <URL>` | Sends the signed proposal to a peer. | `proposal accepted` if the change succeeded. |
 
 ## Options
 
@@ -30,13 +34,19 @@ cargo run -p cli -- <COMMAND>
 | `--peer <HEX>` | The public key of a peer. Use the option one time for each peer. The genesis must have one or more peers. |
 | `--admin <HEX>` | In `genesis`: the public key of an admin. Use the option one time for each admin. Admins are optional. |
 | `--admin <KEY_FILE>` | In `register-account`: the private key file of the admin that signs the transaction. |
-| `--key <KEY_FILE>` | In `pubkey`, `balance`, and `nonce`: a private key file. `balance` and `nonce` use only its public key. |
+| `--key <KEY_FILE>` | A private key file. `create-proposal` uses its public key as the sender. `sign-proposal` uses the private key to sign. |
 | `--account <HEX>` | The public key of the new account. |
-| `--nonce <N>` | The last nonce of the admin plus 1. The first nonce of an account is 1. See [transfer.md](transfer.md). |
-| `--created-at-ms <MS>` | The time of the genesis or of the transaction in Unix milliseconds. The default is the current time. |
+| `--nonce <N>` | For registration, use the admin account nonce plus 1. For a proposal, use the shared governance nonce plus 1. Both start at 0. |
+| `--created-at-ms <MS>` | The time of the genesis, transaction or proposal in Unix milliseconds. The default is the current time. |
 | `--transaction <FILE>` | A file from `register-account`. |
+| `--type mint` | The only proposal type the CLI can create. |
+| `--recipient <HEX>` | Public key of a registered account. |
+| `--amount <N>` | Amount to mint. The ledger requires a positive value. |
+| `--proposal <FILE>` | A file from `create-proposal` or `sign-proposal`. |
 | `--url <URL>` | The URL of the peer, with the scheme. For example, `http://localhost:50051`. Without `http://`, the connection fails. |
-| `--force` | Replaces an existing file. Without this option, the tool does not change an existing file. |
+| `--force` | Allows `keygen`, `genesis` and `register-account` to replace an existing file. |
+
+**Warning** — `create-proposal` and `sign-proposal` always replace the output file. Use a separate path for each file.
 
 A public key is 32 bytes. In hex, it is 64 characters.
 
@@ -47,6 +57,7 @@ A public key is 32 bytes. In hex, it is 64 characters.
 | Private key file | The 32-byte Ed25519 private key, in hex, on one line. Only the owner of the file can read it. |
 | Genesis file | The bytes of the `Genesis` message. See [genesis.md](genesis.md). |
 | Transaction file | The bytes of the `SignedTransaction` message. See [account_registration.md](account_registration.md). |
+| Proposal file | An encoded `SignedGovernanceProposal`. The signature list starts empty. See [governance.md](governance.md). |
 
 Keep each private key secret.
 A person with the private key can sign as that peer or that admin.
@@ -56,22 +67,20 @@ The genesis hash shows whether two files are the same.
 
 ## Example
 
-Make the keys of two peers and one admin.
+Make keys for one peer and one admin.
 Then make the genesis:
 
 ```bash
 mkdir network
 spb keygen --out network/peer1.key
-spb keygen --out network/peer2.key
 spb keygen --out network/admin.key
 spb genesis \
   --peer <PEER1_HEX> \
-  --peer <PEER2_HEX> \
   --admin <ADMIN_HEX> \
   --out network/genesis.bin
 ```
 
-Replace `<PEER1_HEX>`, `<PEER2_HEX>`, and `<ADMIN_HEX>` with the public keys from the `keygen` output.
+Replace `<PEER1_HEX>` and `<ADMIN_HEX>` with the public keys from the `keygen` output.
 
 Make a key for a new account. Then the admin signs its registration:
 
@@ -87,11 +96,11 @@ spb register-account \
 Replace `<ALICE_HEX>` with the public key from the `keygen` output.
 The admin uses nonce 1 for its first transaction, nonce 2 for the next, and so on.
 
-Send the registration to a peer.
+Start the peer with this genesis and peer key as described in [transport.md](transport.md). Send the registration to the peer.
 The peer accepts it only if the genesis has one peer. See [transport.md](transport.md).
 
 ```bash
-spb submit --transaction alice-registration.bin --url http://localhost:50051
+spb submit-transaction --transaction alice-registration.bin --url http://localhost:50051
 ```
 
 If the peer rejects the transaction, the tool shows the cause and exits with code 1.
@@ -112,3 +121,25 @@ If the peer has no account for the key, the tool shows this error:
 ```
 error: NotFound: account not found
 ```
+
+## Mint to the registered account
+
+With the peer from the example above, the single admin can approve a mint.
+The registration used the admin account nonce. The first governance proposal still uses nonce 1.
+
+```bash
+URL=http://localhost:50051
+ALICE=$(spb pubkey --key alice.key)
+LAST=$(spb governance-nonce --url "$URL")
+spb create-proposal --type mint --key network/admin.key --recipient "$ALICE" --amount 100 --nonce "$((LAST + 1))" --out mint.bin
+spb sign-proposal --proposal mint.bin --key network/admin.key --out signed-mint.bin
+spb submit-proposal --proposal signed-mint.bin --url "$URL"
+spb balance --key alice.key --url "$URL"
+```
+
+Alice's balance is now 100. With several admins, pass each signed file to the next admin
+until more than half of the admins have signed the same payload.
+
+If submission fails, the CLI exits with code 1. A rejected proposal leaves the nonce unchanged.
+If the peer stored the block but the mint failed, the nonce advanced.
+Read the governance nonce again before creating a replacement proposal.

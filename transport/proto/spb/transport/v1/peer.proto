@@ -4,9 +4,11 @@ package spb.transport.v1;
 
 service PeerService {
     rpc SubmitTransaction(SubmitTransactionRequest) returns (SubmitTransactionResponse);
+    rpc SubmitProposal(SubmitProposalRequest) returns (SubmitProposalResponse);
     rpc GetHeight(GetHeightRequest) returns (GetHeightResponse);
     rpc GetBlocks(GetBlocksRequest) returns (stream GetBlocksResponse);
     rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
+    rpc GetGovernanceNonce(GetGovernanceNonceRequest) returns (GetGovernanceNonceResponse);
 }
 
 message GetHeightRequest {}
@@ -29,9 +31,7 @@ message SubmitTransactionRequest {
     bytes transaction = 1;
 }
 
-message SubmitTransactionResponse {
-    
-}
+message SubmitTransactionResponse {}
 
 message GetAccountRequest {
     bytes address = 1;
@@ -40,4 +40,20 @@ message GetAccountRequest {
 message GetAccountResponse {
     uint64 nonce = 1;
     uint64 balance = 2;
+}
+
+message GetGovernanceNonceRequest {}
+
+message GetGovernanceNonceResponse {
+    uint64 nonce = 1;
+}
+
+message SubmitProposalRequest {
+    // The entire encoded SignedGovernanceProposal, including admin signatures.
+    bytes payload = 1;
+}
+
+message SubmitProposalResponse {
+    // Set when the ledger stored the block and nonce but the change failed.
+    optional string error = 1;
 }

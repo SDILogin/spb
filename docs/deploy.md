@@ -64,7 +64,7 @@ Register an account and send the registration to the peer:
 ALICE=$(./target/debug/spb keygen --out network/alice.key)
 ./target/debug/spb register-account --admin network/admin.key --account "$ALICE" --nonce 1 \
   --out network/alice-registration.bin
-./target/debug/spb submit --transaction network/alice-registration.bin --url http://localhost:50051
+./target/debug/spb submit-transaction --transaction network/alice-registration.bin --url http://localhost:50051
 ```
 
 The last command shows `transaction accepted`.

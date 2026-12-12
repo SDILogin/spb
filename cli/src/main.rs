@@ -4,9 +4,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use data_model::spb::governance::v1::{
+    AdminSignature, GovernanceProposalPayload, Mint, SignedGovernanceProposal,
+    governance_proposal_payload,
+};
 use transport::spb::transport::v1::peer_service_client::PeerServiceClient;
 use transport::spb::transport::v1::{
-    GetAccountRequest, GetAccountResponse, SubmitTransactionRequest,
+    GetAccountRequest, GetAccountResponse, GetGovernanceNonceRequest, SubmitProposalRequest,
+    SubmitTransactionRequest,
 };
 
 use clap::{Parser, Subcommand};
@@ -16,7 +21,7 @@ use data_model::spb::transfer::v1::{AccountRegistration, SignedTransaction, Tran
 use data_model::spb::v1::Genesis;
 use prost::Message;
 
-/// Creates keys and the genesis for a spb network.
+/// Manages keys, genesis files, transactions and governance proposals for SPB.
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
@@ -58,7 +63,7 @@ enum Command {
     },
     /// Prints the content and the hash of a genesis file.
     ShowGenesis { file: PathBuf },
-    /// Writes a signed transaction payload to the file. Output file path taken from `out` param
+    /// Writes a signed account registration to the output file.
     RegisterAccount {
         #[arg(long = "admin")]
         admin_key: PathBuf,
@@ -80,7 +85,7 @@ enum Command {
         force: bool,
     },
     /// Sends a signed transaction file to a peer.
-    Submit {
+    SubmitTransaction {
         /// File with the signed transaction bytes.
         #[arg(long)]
         transaction: PathBuf,
@@ -102,6 +107,59 @@ enum Command {
         /// Private key file of the account.
         #[arg(long)]
         key: PathBuf,
+        /// URL of the peer, with the scheme. Example: http://localhost:50051.
+        #[arg(long)]
+        url: String,
+    },
+    /// Prints the last governance nonce shared by all admins.
+    GovernanceNonce {
+        /// URL of the peer, with the scheme. Example: http://localhost:50051.
+        #[arg(long)]
+        url: String,
+    },
+    /// Creates an unsigned mint proposal. Replaces the output file if it exists.
+    CreateProposal {
+        /// Private key file used to derive the sender address.
+        #[arg(long)]
+        key: PathBuf,
+
+        /// Proposal type. Only mint is supported.
+        #[arg(long = "type")]
+        proposal_type: String,
+
+        /// Last governance nonce plus one, independent of the account nonce.
+        #[arg(long)]
+        nonce: u64,
+
+        #[arg(long)]
+        amount: u64,
+
+        /// Public key of a registered account in hex.
+        #[arg(long)]
+        recipient: String,
+
+        #[arg(long)]
+        created_at_ms: Option<u64>,
+
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Adds an admin signature. Replaces the output file if it exists.
+    SignProposal {
+        #[arg(long)]
+        proposal: PathBuf,
+
+        #[arg(long)]
+        key: PathBuf,
+
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Sends a signed governance proposal to a peer.
+    SubmitProposal {
+        #[arg(long)]
+        proposal: PathBuf,
+
         /// URL of the peer, with the scheme. Example: http://localhost:50051.
         #[arg(long)]
         url: String,
@@ -187,10 +245,10 @@ fn run(command: Command) -> Result<(), String> {
             println!("hash: {}", hex::encode(signed_transaction.hash));
         }
 
-        Command::Submit { transaction, url } => {
+        Command::SubmitTransaction { transaction, url } => {
             tokio::runtime::Runtime::new()
                 .map_err(|error| format!("cannot start the async runtime: {error}"))?
-                .block_on(submit(url, &transaction))?;
+                .block_on(submit_transaction(url, &transaction))?;
 
             println!("transaction accepted");
         }
@@ -212,8 +270,124 @@ fn run(command: Command) -> Result<(), String> {
 
             println!("{nonce}");
         }
+
+        Command::GovernanceNonce { url } => {
+            let nonce = tokio::runtime::Runtime::new()
+                .map_err(|error| format!("cannot start the async runtime: {error}"))?
+                .block_on(get_governance_nonce(url))?;
+
+            println!("{nonce}")
+        }
+
+        Command::CreateProposal {
+            key,
+            proposal_type,
+            nonce,
+            amount,
+            recipient,
+            created_at_ms,
+            out,
+        } => match proposal_type.as_str() {
+            "mint" => {
+                let sender_key_pair = read_key_pair(&key)?;
+                let sender: [u8; 32] = sender_key_pair.public_key();
+                let recipient: [u8; 32] = parse_32_bytes(&recipient)?;
+                let mint_proposal_bytes =
+                    generate_mint_proposal(sender, recipient, amount, nonce, created_at_ms);
+                write_file(&out, &mint_proposal_bytes, true)?;
+
+                println!("mint proposal generated");
+            }
+            _ => return Err(format!("unknown proposal type {proposal_type}")),
+        },
+        Command::SignProposal { proposal, key, out } => {
+            let admin_key_pair = read_key_pair(&key)?;
+            let proposal_bytes =
+                fs::read(&proposal).map_err(|error| format!("{}: {error}", proposal.display()))?;
+            let signed_governance_proposal =
+                SignedGovernanceProposal::decode(proposal_bytes.as_slice())
+                    .map_err(|error| format!("{error}"))?;
+            let payload = signed_governance_proposal.payload;
+            let Ok(governance_proposal_payload) =
+                GovernanceProposalPayload::decode(payload.as_slice())
+            else {
+                return Err("failed to parse proposal".to_string());
+            };
+
+            if governance_proposal_payload.label != b"spb.governance.v1.GovernanceProposalPayload" {
+                let label = governance_proposal_payload.label;
+                return Err(format!("wrong label {label:?}"));
+            }
+
+            if governance_proposal_payload.kind.is_none() {
+                return Err("unknown governance proposal kind".to_string());
+            }
+
+            let signature = admin_key_pair.sign(&payload);
+            let admin_signature = AdminSignature {
+                public_key: admin_key_pair.public_key().to_vec(),
+                signature: signature.to_vec(),
+            };
+            let mut signatures = signed_governance_proposal.signatures;
+            signatures.push(admin_signature);
+
+            let signed_governance_proposal = SignedGovernanceProposal {
+                payload,
+                signatures,
+            };
+            let signed_governance_proposal_bytes = signed_governance_proposal.encode_to_vec();
+            write_file(&out, &signed_governance_proposal_bytes, true)?;
+        }
+        Command::SubmitProposal { proposal, url } => {
+            tokio::runtime::Runtime::new()
+                .map_err(|error| format!("cannot start the async runtime: {error}"))?
+                .block_on(submit_proposal(url, &proposal))?;
+
+            println!("proposal accepted");
+        }
     }
     Ok(())
+}
+
+fn generate_mint_proposal(
+    sender: [u8; 32],
+    recipient: [u8; 32],
+    amount: u64,
+    nonce: u64,
+    created_at_ms: Option<u64>,
+) -> Vec<u8> {
+    let label = b"spb.governance.v1.GovernanceProposalPayload".to_vec();
+    let created_at_ms = created_at_ms.unwrap_or_else(current_time_ms);
+    let recipient = recipient.to_vec();
+    let sender = sender.to_vec();
+    let mint = Mint { recipient, amount };
+    let payload = GovernanceProposalPayload {
+        label,
+        created_at_ms,
+        sender,
+        nonce,
+        kind: Some(governance_proposal_payload::Kind::Mint(mint)),
+    };
+    let signed_governance_proposal = SignedGovernanceProposal {
+        payload: payload.encode_to_vec(),
+        signatures: vec![],
+    };
+    signed_governance_proposal.encode_to_vec()
+}
+
+async fn get_governance_nonce(url: String) -> Result<u64, String> {
+    let request = GetGovernanceNonceRequest {};
+    let mut client = PeerServiceClient::connect(url.clone())
+        .await
+        .map_err(|error| format!("Failed to connect to {url}: {error}"))?;
+
+    let response = client
+        .get_governance_nonce(request)
+        .await
+        .map_err(|error| format!("Failed to fetch governance nonce. Error: {error}"))?
+        .into_inner();
+
+    Ok(response.nonce)
 }
 
 async fn get_account_info(url: String, key: &Path) -> Result<GetAccountResponse, String> {
@@ -233,7 +407,25 @@ async fn get_account_info(url: String, key: &Path) -> Result<GetAccountResponse,
         .map_err(|status| format!("{:?}: {}", status.code(), status.message()))
 }
 
-async fn submit(url: String, file: &Path) -> Result<(), String> {
+async fn submit_proposal(url: String, file: &Path) -> Result<(), String> {
+    let proposal = fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let mut client = PeerServiceClient::connect(url.clone())
+        .await
+        .map_err(|error| format!("cannot connect to {url}: {error}"))?;
+
+    let error = client
+        .submit_proposal(SubmitProposalRequest { payload: proposal })
+        .await
+        .map(|response| response.into_inner().error)
+        .map_err(|status| format!("{:?}: {}", status.code(), status.message()))?;
+
+    match error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+async fn submit_transaction(url: String, file: &Path) -> Result<(), String> {
     let transaction = fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mut client = PeerServiceClient::connect(url.clone())
         .await

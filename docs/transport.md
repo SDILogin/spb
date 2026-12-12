@@ -11,9 +11,13 @@ The service name is `spb.transport.v1.PeerService`.
 | Call | Request | Response |
 |---|---|---|
 | `SubmitTransaction` | `SubmitTransactionRequest` | `SubmitTransactionResponse`. It has no fields. |
+| `SubmitProposal` | `SubmitProposalRequest` | `SubmitProposalResponse` |
+| `GetGovernanceNonce` | `GetGovernanceNonceRequest` (empty) | `GetGovernanceNonceResponse` |
 | `GetHeight` | `GetHeightRequest`. It has no fields. | `GetHeightResponse` |
 | `GetBlocks` | `GetBlocksRequest` | A stream of `GetBlocksResponse` messages. |
 | `GetAccount` | `GetAccountRequest` | `GetAccountResponse` |
+
+## Submit a transaction
 
 `SubmitTransactionRequest` has this field:
 
@@ -41,6 +45,24 @@ The peer returns one of these results:
 | OK | The ledger stored the block. |
 | `INVALID_ARGUMENT` | The bytes are not a valid `SignedTransaction` message, or the ledger rejected the transaction. The message gives the cause, for example `InvalidNonce`. |
 | `INTERNAL` | The ledger rejected the block for a different cause, for example `NotEnoughSignatures`. |
+
+## Submit a governance proposal
+
+`SubmitProposalRequest.payload` contains the complete encoded `SignedGovernanceProposal`,
+including the signatures. The peer builds and signs a block containing only this proposal.
+The same peer signature requirement applies as for transactions.
+
+| Result | Ledger effect |
+|---|---|
+| OK, `error` absent | The ledger stores the block, advances the governance nonce and applies the change. |
+| OK, `error` present | The ledger stores the block and advances the nonce. The change failed. The field gives the cause, for example `ZeroAmount`. |
+| `INVALID_ARGUMENT` | The bytes are malformed or the proposal failed validation, for example `InvalidNonce`. The ledger stays unchanged. |
+| `INTERNAL` | The ledger rejected the block, for example because of `NotEnoughSignatures`. The ledger stays unchanged. |
+
+`GetGovernanceNonceResponse.nonce` is the last [governance nonce](governance.md).
+It starts at 0 and is shared by all admins. Account nonces are independent.
+
+## Read blocks and accounts
 
 `GetHeightResponse` has this field:
 

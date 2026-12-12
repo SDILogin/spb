@@ -1,11 +1,15 @@
+use data_model::spb::governance::v1::SignedGovernanceProposal;
 use data_model::spb::transfer::v1::SignedTransaction;
+use ledger::BlockApplyResult::ProposalFailed;
 use prost::Message;
 use std::sync::Arc;
 
 use crate::spb::transport::v1::peer_service_server::PeerService;
 use crate::spb::transport::v1::{
-    GetAccountRequest, GetAccountResponse, GetBlocksRequest, GetBlocksResponse, GetHeightRequest,
-    GetHeightResponse, SubmitTransactionRequest, SubmitTransactionResponse,
+    GetAccountRequest, GetAccountResponse, GetBlocksRequest, GetBlocksResponse,
+    GetGovernanceNonceRequest, GetGovernanceNonceResponse, GetHeightRequest, GetHeightResponse,
+    SubmitProposalRequest, SubmitProposalResponse, SubmitTransactionRequest,
+    SubmitTransactionResponse,
 };
 use crypto::KeyPair;
 use data_model::spb::v1::SignedTransactionList;
@@ -33,6 +37,58 @@ impl SpbTransport {
 #[tonic::async_trait]
 impl PeerService for SpbTransport {
     type GetBlocksStream = ReceiverStream<Result<GetBlocksResponse, Status>>;
+
+    async fn submit_proposal(
+        &self,
+        request: tonic::Request<SubmitProposalRequest>,
+    ) -> Result<tonic::Response<SubmitProposalResponse>, tonic::Status> {
+        let mut ledger = self.ledger.write().await;
+        let submit_proposal_request: SubmitProposalRequest = request.into_inner();
+        let Ok(signed_governance_proposal) =
+            SignedGovernanceProposal::decode(submit_proposal_request.payload.as_slice())
+        else {
+            return Err(tonic::Status::invalid_argument("invalid proposal bytes"));
+        };
+        let current_height: u64 = ledger.height();
+        let previous_block_hash: [u8; 32] = ledger.last_block_hash();
+        let new_block: Block = Block {
+            height: current_height + 1,
+            previous_block_hash: previous_block_hash.to_vec(),
+            content: Some(Content::SignedGovernanceProposal(
+                signed_governance_proposal,
+            )),
+        };
+
+        let new_block_bytes = new_block.encode_to_vec();
+        let signature: [u8; 64] = self.peer_key_pair.sign(&new_block_bytes);
+        let peer_public_key: [u8; 32] = self.peer_key_pair.public_key();
+        let new_block_signature = BlockSignature {
+            public_key: peer_public_key.to_vec(),
+            signature: signature.to_vec(),
+        };
+        let signed_block = SignedBlock {
+            payload: new_block_bytes,
+            signatures: vec![new_block_signature],
+        };
+        let signed_block_bytes = signed_block.encode_to_vec();
+        let apply_block_result = ledger.apply_block(signed_block_bytes);
+
+        match apply_block_result {
+            Ok(ProposalFailed(error)) => {
+                let error_text = format!("{error:?}");
+                Ok(tonic::Response::new(SubmitProposalResponse {
+                    error: Some(error_text),
+                }))
+            }
+            Ok(_) => Ok(tonic::Response::new(SubmitProposalResponse { error: None })),
+            Err(BlockError::Proposal(proposal_error)) => Err(tonic::Status::invalid_argument(
+                format!("invalid proposal: {proposal_error:?}"),
+            )),
+            Err(block_error) => Err(tonic::Status::internal(format!(
+                "the peer made an invalid block: {block_error:?}"
+            ))),
+        }
+    }
 
     async fn submit_transaction(
         &self,
@@ -136,5 +192,13 @@ impl PeerService for SpbTransport {
         let nonce = ledger.nonce(&address);
         let response = GetAccountResponse { nonce, balance };
         Ok(Response::new(response))
+    }
+
+    async fn get_governance_nonce(
+        &self,
+        _: tonic::Request<GetGovernanceNonceRequest>,
+    ) -> Result<tonic::Response<GetGovernanceNonceResponse>, tonic::Status> {
+        let nonce = self.ledger.read().await.governance_nonce();
+        Ok(Response::new(GetGovernanceNonceResponse { nonce }))
     }
 }

@@ -217,8 +217,11 @@ dependencies = [
  "crypto",
  "data-model",
  "hex",
+ "ledger",
  "prost",
+ "tempfile",
  "tokio",
+ "tokio-stream",
  "tonic",
  "transport",
 ]
