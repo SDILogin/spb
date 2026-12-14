@@ -103,6 +103,36 @@ fn mint_preserves_payload_and_prior_signatures() {
 }
 
 #[test]
+fn missing_proposal_arguments_report_the_missing_field_and_write_no_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let cases: [(&str, &[&str], &str); 4] = [
+        ("mint", &["--amount", "1"], "recipient"),
+        ("mint", &["--recipient", &admin], "amount"),
+        ("add_admin", &[], "admin_pub_key"),
+        ("remove_admin", &[], "admin_pub_key"),
+    ];
+    for (kind, options, missing) in cases {
+        let mut args = vec![
+            "create-proposal",
+            "--type",
+            kind,
+            "--key",
+            "admin.key",
+            "--nonce",
+            "1",
+            "--out",
+            "proposal.bin",
+        ];
+        args.extend_from_slice(options);
+        let error = spb(dir, &args).unwrap_err();
+        assert!(error.replace('-', "_").contains(missing), "{kind}: {error}");
+        assert!(!dir.join("proposal.bin").exists());
+    }
+}
+
+#[test]
 fn invalid_creation_arguments_write_no_proposal() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -183,5 +213,81 @@ async fn cli_distinguishes_a_failed_mint_from_a_rejected_proposal() {
     );
     assert_eq!(nonce(), "2");
     assert_eq!(balance(), "100");
+    server.abort();
+}
+
+fn create_admin_change(
+    dir: &Path,
+    kind: &str,
+    target: &str,
+    nonce: &str,
+    out: &str,
+) -> Result<String, String> {
+    spb(
+        dir,
+        &[
+            "create-proposal",
+            "--type",
+            kind,
+            "--key",
+            "admin.key",
+            "--admin-pub-key",
+            target,
+            "--nonce",
+            nonce,
+            "--out",
+            out,
+        ],
+    )
+}
+
+#[test]
+fn invalid_admin_keys_write_no_proposal() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    for kind in ["add_admin", "remove_admin"] {
+        for target in ["zz".repeat(32), "ab".repeat(31), "ab".repeat(33)] {
+            assert!(create_admin_change(dir, kind, &target, "1", "invalid.bin").is_err());
+            assert!(!dir.join("invalid.bin").exists());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adding_and_removing_an_admin_changes_the_required_votes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let other = spb(dir, &["keygen", "--out", "other.key"]).unwrap();
+    let (url, server) = start_peer(&admin).await;
+    let submit = |file: &str| spb(dir, &["submit-proposal", "--url", &url, "--proposal", file]);
+    let nonce = || spb(dir, &["governance-nonce", "--url", &url]).unwrap();
+
+    create_admin_change(dir, "add_admin", &other, "1", "add.bin").unwrap();
+    sign(dir, "admin.key", "add.bin", "signed-add.bin").unwrap();
+    submit("signed-add.bin").unwrap();
+    assert_eq!(nonce(), "1");
+
+    create_admin_change(dir, "remove_admin", &other, "2", "remove.bin").unwrap();
+    sign(dir, "admin.key", "remove.bin", "one-vote.bin").unwrap();
+    assert!(
+        submit("one-vote.bin")
+            .unwrap_err()
+            .contains("NotEnoughVotes")
+    );
+    assert_eq!(nonce(), "1");
+    sign(dir, "other.key", "one-vote.bin", "two-votes.bin").unwrap();
+    submit("two-votes.bin").unwrap();
+    assert_eq!(nonce(), "2");
+
+    // The removed admin still has an account. The remaining admin can mint to it alone.
+    create(dir, "mint", &other, "10", "3").unwrap();
+    sign(dir, "admin.key", "proposal.bin", "mint.bin").unwrap();
+    submit("mint.bin").unwrap();
+    assert_eq!(
+        spb(dir, &["balance", "--key", "other.key", "--url", &url]).unwrap(),
+        "10"
+    );
     server.abort();
 }

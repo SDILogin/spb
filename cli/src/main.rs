@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use data_model::spb::governance::v1::{
-    AdminSignature, GovernanceProposalPayload, Mint, SignedGovernanceProposal,
-    governance_proposal_payload,
+    AddAdmin, AdminSignature, GovernanceProposalPayload, Mint, RemoveAdmin,
+    SignedGovernanceProposal, governance_proposal_payload,
 };
 use transport::spb::transport::v1::peer_service_client::PeerServiceClient;
 use transport::spb::transport::v1::{
@@ -143,26 +143,31 @@ enum Command {
         #[arg(long)]
         url: String,
     },
-    /// Creates an unsigned mint proposal. Replaces the output file if it exists.
+    /// Creates an unsigned mint or admin proposal. Replaces the output file if it exists.
     CreateProposal {
         /// Private key file used to derive the sender address.
         #[arg(long)]
         key: PathBuf,
 
-        /// Proposal type. Only mint is supported.
+        /// Proposal type. Supported values: mint, add_admin, remove_admin
         #[arg(long = "type")]
         proposal_type: String,
+
+        /// Public key in hex. Required for add_admin and remove_admin.
+        #[arg(long)]
+        admin_pub_key: Option<String>,
 
         /// Last governance nonce plus one, independent of the account nonce.
         #[arg(long)]
         nonce: u64,
 
+        /// Amount to mint. Required for mint.
         #[arg(long)]
-        amount: u64,
+        amount: Option<u64>,
 
-        /// Public key of a registered account in hex.
+        /// Public key of a registered account in hex. Required for mint.
         #[arg(long)]
-        recipient: String,
+        recipient: Option<String>,
 
         #[arg(long)]
         created_at_ms: Option<u64>,
@@ -344,6 +349,7 @@ fn run(command: Command) -> Result<(), String> {
         Command::CreateProposal {
             key,
             proposal_type,
+            admin_pub_key,
             nonce,
             amount,
             recipient,
@@ -353,12 +359,48 @@ fn run(command: Command) -> Result<(), String> {
             "mint" => {
                 let sender_key_pair = read_key_pair(&key)?;
                 let sender: [u8; 32] = sender_key_pair.public_key();
+                let Some(recipient) = recipient else {
+                    return Err("recipient param is mandatory for the mint".to_string());
+                };
                 let recipient: [u8; 32] = parse_32_bytes(&recipient)?;
+                let Some(amount) = amount else {
+                    return Err("amount param is mandatory for the mint".to_string());
+                };
                 let mint_proposal_bytes =
                     generate_mint_proposal(sender, recipient, amount, nonce, created_at_ms);
                 write_file(&out, &mint_proposal_bytes, true)?;
 
                 println!("mint proposal generated");
+            }
+            "add_admin" => {
+                let sender_key_pair = read_key_pair(&key)?;
+                let sender: [u8; 32] = sender_key_pair.public_key();
+                let Some(admin_pub_key) = admin_pub_key else {
+                    return Err(
+                        "admin_pub_key param is mandatory for add admin proposal".to_string()
+                    );
+                };
+                let admin_pub_key: [u8; 32] = parse_32_bytes(&admin_pub_key)?;
+                let add_admin_proposal_bytes =
+                    generate_add_admin_proposal(sender, admin_pub_key, nonce, created_at_ms);
+                write_file(&out, &add_admin_proposal_bytes, true)?;
+
+                println!("add admin proposal generated");
+            }
+            "remove_admin" => {
+                let sender_key_pair = read_key_pair(&key)?;
+                let sender: [u8; 32] = sender_key_pair.public_key();
+                let Some(admin_pub_key) = admin_pub_key else {
+                    return Err(
+                        "admin_pub_key param is mandatory for remove admin proposal".to_string()
+                    );
+                };
+                let admin_pub_key: [u8; 32] = parse_32_bytes(&admin_pub_key)?;
+                let remove_admin_proposal_bytes =
+                    generate_remove_admin_proposal(sender, admin_pub_key, nonce, created_at_ms);
+                write_file(&out, &remove_admin_proposal_bytes, true)?;
+
+                println!("remove admin proposal generated");
             }
             _ => return Err(format!("unknown proposal type {proposal_type}")),
         },
@@ -411,6 +453,30 @@ fn run(command: Command) -> Result<(), String> {
     Ok(())
 }
 
+fn generate_add_admin_proposal(
+    sender: [u8; 32],
+    admin: [u8; 32],
+    nonce: u64,
+    created_at_ms: Option<u64>,
+) -> Vec<u8> {
+    let admin_public_key = admin.to_vec();
+    let add_admin = AddAdmin { admin_public_key };
+    let kind = governance_proposal_payload::Kind::AddAdmin(add_admin);
+    generate_unsigned_governance_proposal(sender, nonce, created_at_ms, kind)
+}
+
+fn generate_remove_admin_proposal(
+    sender: [u8; 32],
+    admin: [u8; 32],
+    nonce: u64,
+    created_at_ms: Option<u64>,
+) -> Vec<u8> {
+    let admin_public_key = admin.to_vec();
+    let remove_admin = RemoveAdmin { admin_public_key };
+    let kind = governance_proposal_payload::Kind::RemoveAdmin(remove_admin);
+    generate_unsigned_governance_proposal(sender, nonce, created_at_ms, kind)
+}
+
 fn generate_mint_proposal(
     sender: [u8; 32],
     recipient: [u8; 32],
@@ -418,17 +484,27 @@ fn generate_mint_proposal(
     nonce: u64,
     created_at_ms: Option<u64>,
 ) -> Vec<u8> {
+    let recipient = recipient.to_vec();
+    let mint = Mint { recipient, amount };
+    let kind = governance_proposal_payload::Kind::Mint(mint);
+    generate_unsigned_governance_proposal(sender, nonce, created_at_ms, kind)
+}
+
+fn generate_unsigned_governance_proposal(
+    sender: [u8; 32],
+    nonce: u64,
+    created_at_ms: Option<u64>,
+    kind: governance_proposal_payload::Kind,
+) -> Vec<u8> {
     let label = b"spb.governance.v1.GovernanceProposalPayload".to_vec();
     let created_at_ms = created_at_ms.unwrap_or_else(current_time_ms);
-    let recipient = recipient.to_vec();
     let sender = sender.to_vec();
-    let mint = Mint { recipient, amount };
     let payload = GovernanceProposalPayload {
         label,
         created_at_ms,
         sender,
         nonce,
-        kind: Some(governance_proposal_payload::Kind::Mint(mint)),
+        kind: Some(kind),
     };
     let signed_governance_proposal = SignedGovernanceProposal {
         payload: payload.encode_to_vec(),

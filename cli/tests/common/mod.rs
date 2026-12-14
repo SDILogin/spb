@@ -19,8 +19,9 @@ pub fn spb(dir: &Path, args: &[&str]) -> Result<String, String> {
     if output.status.success() {
         Ok(String::from_utf8(output.stdout).unwrap().trim().to_owned())
     } else {
-        assert_eq!(output.status.code(), Some(1));
-        Err(String::from_utf8(output.stderr).unwrap())
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        Err(error)
     }
 }
 

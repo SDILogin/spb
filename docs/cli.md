@@ -25,6 +25,8 @@ cargo run -p cli -- <COMMAND>
 | `spb nonce --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The last nonce of the account. Use this value plus 1 as the next `--nonce`. |
 | `spb governance-nonce --url <URL>` | Reads the shared governance nonce. | The last governance nonce. |
 | `spb create-proposal --type mint --key <KEY_FILE> --recipient <HEX> --amount <N> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned [mint proposal](mint.md). | `mint proposal generated` |
+| `spb create-proposal --type add_admin --key <KEY_FILE> --admin-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [add an admin](admin.md#add-an-admin). | `add admin proposal generated` |
+| `spb create-proposal --type remove_admin --key <KEY_FILE> --admin-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [remove an admin](admin.md#remove-an-admin). | `remove admin proposal generated` |
 | `spb sign-proposal --proposal <FILE> --key <KEY_FILE> --out <FILE>` | Adds an admin signature to the existing signatures. | No output on success. |
 | `spb submit-proposal --proposal <FILE> --url <URL>` | Sends the signed proposal to a peer. | `proposal accepted` if the change succeeded. |
 
@@ -40,7 +42,8 @@ cargo run -p cli -- <COMMAND>
 | `--nonce <N>` | For registration or transfer, use the signing account’s nonce plus 1. For a proposal, use the shared governance nonce plus 1. Both start at 0. |
 | `--created-at-ms <MS>` | The time of the genesis, transaction or proposal in Unix milliseconds. The default is the current time. |
 | `--transaction <FILE>` | A file from `register-account` or `transfer`. |
-| `--type mint` | The only proposal type the CLI can create. |
+| `--type <TYPE>` | Use `mint` with `--recipient` and `--amount`. Use `add_admin` or `remove_admin` with `--admin-pub-key`. |
+| `--admin-pub-key <HEX>` | Public key of the admin to add or remove. The key can belong to an existing account. |
 | `--recipient <HEX>` | Public key of a registered account. |
 | `--amount <N>` | Amount to mint or transfer. The ledger requires a positive value. |
 | `--proposal <FILE>` | A file from `create-proposal` or `sign-proposal`. |
@@ -165,3 +168,30 @@ spb balance --key bob.key --url "$URL"
 
 After submission, Alice has 75 and Bob has 25. Only Alice’s nonce advances for the transfer.
 Submitting the same file again returns `InvalidNonce` and leaves both accounts unchanged.
+
+## Add and remove an admin
+
+Continue with the same peer and `URL`. The only current admin can approve adding Alice.
+Use Alice’s public key as the target and the current admin’s key to sign.
+
+```bash
+ALICE=$(spb pubkey --key alice.key)
+LAST=$(spb governance-nonce --url "$URL")
+spb create-proposal --type add_admin --key network/admin.key --admin-pub-key "$ALICE" --nonce "$((LAST + 1))" --out add.bin
+spb sign-proposal --proposal add.bin --key network/admin.key --out add-signed.bin
+spb submit-proposal --proposal add-signed.bin --url "$URL"
+```
+
+There are now two admins. Both must sign the next proposal to reach a majority.
+To remove Alice, read the new governance nonce and pass the first signed file to Alice for her signature.
+
+```bash
+LAST=$(spb governance-nonce --url "$URL")
+spb create-proposal --type remove_admin --key network/admin.key --admin-pub-key "$ALICE" --nonce "$((LAST + 1))" --out remove.bin
+spb sign-proposal --proposal remove.bin --key network/admin.key --out first-vote.bin
+spb sign-proposal --proposal first-vote.bin --key alice.key --out both-votes.bin
+spb submit-proposal --proposal both-votes.bin --url "$URL"
+```
+
+Alice keeps her account, balance and account nonce. She can still transfer funds.
+**Keep at least one admin.** Removing the last admin permanently prevents account registration and governance changes.
