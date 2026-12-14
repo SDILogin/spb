@@ -1,32 +1,12 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
-use crypto::KeyPair;
 use data_model::spb::governance::v1::governance_proposal_payload::Kind;
 use data_model::spb::governance::v1::{GovernanceProposalPayload, Mint, SignedGovernanceProposal};
-use data_model::spb::v1::Genesis;
-use ledger::Ledger;
 use prost::Message;
-use tokio::net::TcpListener;
-use tokio_stream::wrappers::TcpListenerStream;
-use tonic::transport::Server;
-use transport::peer_service::SpbTransport;
-use transport::spb::transport::v1::peer_service_server::PeerServiceServer;
 
-fn spb(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_spb"))
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    if output.status.success() {
-        Ok(String::from_utf8(output.stdout).unwrap().trim().to_owned())
-    } else {
-        assert_eq!(output.status.code(), Some(1));
-        Err(String::from_utf8(output.stderr).unwrap())
-    }
-}
+mod common;
+use common::{spb, start_peer};
 
 fn create(
     dir: &Path,
@@ -173,22 +153,7 @@ async fn cli_distinguishes_a_failed_mint_from_a_rejected_proposal() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
-    let peer = KeyPair::generate();
-    let genesis = Genesis {
-        admins_public_keys: vec![hex::decode(&admin).unwrap()],
-        peers_public_keys: vec![peer.public_key().to_vec()],
-        created_at_ms: 1,
-    };
-    let ledger = Ledger::with_genesis(&genesis.encode_to_vec()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(
-        Server::builder()
-            .add_service(PeerServiceServer::new(SpbTransport::with_ledger(
-                ledger, peer,
-            )))
-            .serve_with_incoming(TcpListenerStream::new(listener)),
-    );
+    let (url, server) = start_peer(&admin).await;
 
     let nonce = || spb(dir, &["governance-nonce", "--url", &url]).unwrap();
     let submit = || {

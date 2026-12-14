@@ -19,6 +19,7 @@ cargo run -p cli -- <COMMAND>
 | `spb genesis --peer <HEX> [--admin <HEX>] [--created-at-ms <MS>] --out <FILE>` | Makes the genesis and writes its bytes to `<FILE>`. | The genesis hash in hex. |
 | `spb show-genesis <FILE>` | Reads a genesis file. | The time, the admin keys, the peer keys, and the genesis hash. |
 | `spb register-account --admin <KEY_FILE> --account <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Makes an account registration. The admin signs it. Writes the `SignedTransaction` bytes to `<FILE>`. | The transaction hash in hex. |
+| `spb transfer --key <KEY_FILE> --recipient <HEX> --amount <N> --nonce <N> [--created-at-ms <MS>] --out <FILE> [--force]` | Signs a [transfer](transfer.md) with the sender’s key and writes the transaction to a file. | The transaction hash in hex. |
 | `spb submit-transaction --transaction <FILE> --url <URL>` | Sends a transaction file to a peer. See [transport.md](transport.md). | `transaction accepted` when the peer applied the transaction. |
 | `spb balance --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The balance of the account. |
 | `spb nonce --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The last nonce of the account. Use this value plus 1 as the next `--nonce`. |
@@ -36,15 +37,15 @@ cargo run -p cli -- <COMMAND>
 | `--admin <KEY_FILE>` | In `register-account`: the private key file of the admin that signs the transaction. |
 | `--key <KEY_FILE>` | A private key file. `create-proposal` uses its public key as the sender. `sign-proposal` uses the private key to sign. |
 | `--account <HEX>` | The public key of the new account. |
-| `--nonce <N>` | For registration, use the admin account nonce plus 1. For a proposal, use the shared governance nonce plus 1. Both start at 0. |
+| `--nonce <N>` | For registration or transfer, use the signing account’s nonce plus 1. For a proposal, use the shared governance nonce plus 1. Both start at 0. |
 | `--created-at-ms <MS>` | The time of the genesis, transaction or proposal in Unix milliseconds. The default is the current time. |
-| `--transaction <FILE>` | A file from `register-account`. |
+| `--transaction <FILE>` | A file from `register-account` or `transfer`. |
 | `--type mint` | The only proposal type the CLI can create. |
 | `--recipient <HEX>` | Public key of a registered account. |
-| `--amount <N>` | Amount to mint. The ledger requires a positive value. |
+| `--amount <N>` | Amount to mint or transfer. The ledger requires a positive value. |
 | `--proposal <FILE>` | A file from `create-proposal` or `sign-proposal`. |
 | `--url <URL>` | The URL of the peer, with the scheme. For example, `http://localhost:50051`. Without `http://`, the connection fails. |
-| `--force` | Allows `keygen`, `genesis` and `register-account` to replace an existing file. |
+| `--force` | Allows `keygen`, `genesis`, `register-account` and `transfer` to replace an existing file. |
 
 **Warning** — `create-proposal` and `sign-proposal` always replace the output file. Use a separate path for each file.
 
@@ -56,7 +57,7 @@ A public key is 32 bytes. In hex, it is 64 characters.
 |---|---|
 | Private key file | The 32-byte Ed25519 private key, in hex, on one line. Only the owner of the file can read it. |
 | Genesis file | The bytes of the `Genesis` message. See [genesis.md](genesis.md). |
-| Transaction file | The bytes of the `SignedTransaction` message. See [account_registration.md](account_registration.md). |
+| Transaction file | The bytes of the `SignedTransaction` message. See [registration](account_registration.md) and [transfer](transfer.md). |
 | Proposal file | An encoded `SignedGovernanceProposal`. The signature list starts empty. See [governance.md](governance.md). |
 
 Keep each private key secret.
@@ -143,3 +144,24 @@ until more than half of the admins have signed the same payload.
 If submission fails, the CLI exits with code 1. A rejected proposal leaves the nonce unchanged.
 If the peer stored the block but the mint failed, the nonce advanced.
 Read the governance nonce again before creating a replacement proposal.
+
+## Transfer from Alice to Bob
+
+Continue with the same peer and `URL`. Register Bob using the admin’s next account nonce.
+Alice then signs a transfer using her own nonce.
+
+```bash
+BOB=$(spb keygen --out bob.key)
+LAST=$(spb nonce --key network/admin.key --url "$URL")
+spb register-account --admin network/admin.key --account "$BOB" --nonce "$((LAST + 1))" --out bob-registration.bin
+spb submit-transaction --transaction bob-registration.bin --url "$URL"
+
+LAST=$(spb nonce --key alice.key --url "$URL")
+spb transfer --key alice.key --recipient "$BOB" --amount 25 --nonce "$((LAST + 1))" --out transfer.bin
+spb submit-transaction --transaction transfer.bin --url "$URL"
+spb balance --key alice.key --url "$URL"
+spb balance --key bob.key --url "$URL"
+```
+
+After submission, Alice has 75 and Bob has 25. Only Alice’s nonce advances for the transfer.
+Submitting the same file again returns `InvalidNonce` and leaves both accounts unchanged.

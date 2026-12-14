@@ -17,7 +17,9 @@ use transport::spb::transport::v1::{
 use clap::{Parser, Subcommand};
 use crypto::{KeyPair, hash};
 use data_model::spb::transfer::v1::transaction_payload::Kind;
-use data_model::spb::transfer::v1::{AccountRegistration, SignedTransaction, TransactionPayload};
+use data_model::spb::transfer::v1::{
+    AccountRegistration, SignedTransaction, TransactionPayload, Transfer,
+};
 use data_model::spb::v1::Genesis;
 use prost::Message;
 
@@ -33,6 +35,30 @@ struct Args {
 enum Command {
     /// Writes a new private key to a file and prints its public key in hex.
     Keygen {
+        #[arg(long)]
+        out: PathBuf,
+        /// Overwrites the file if it exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Signs a transfer and writes it to a file for submit-transaction.
+    Transfer {
+        /// Sender's private key file.
+        #[arg(long)]
+        key: PathBuf,
+        /// Public key of the registered recipient in hex.
+        #[arg(long)]
+        recipient: String,
+        /// Positive amount to transfer.
+        #[arg(long)]
+        amount: u64,
+        /// Sender's last account nonce plus one.
+        #[arg(long)]
+        nonce: u64,
+        /// Unix time in milliseconds. The default is the current time.
+        #[arg(long)]
+        created_at_ms: Option<u64>,
+        /// Destination for the signed transaction.
         #[arg(long)]
         out: PathBuf,
         /// Overwrites the file if it exists.
@@ -180,6 +206,42 @@ fn run(command: Command) -> Result<(), String> {
             let secret_hex = hex::encode(key_pair.secret_bytes()) + "\n";
             write_file(&out, secret_hex.as_bytes(), force)?;
             println!("{}", hex::encode(key_pair.public_key()));
+        }
+        Command::Transfer {
+            key,
+            recipient,
+            amount,
+            nonce,
+            created_at_ms,
+            out,
+            force,
+        } => {
+            let key_pair = read_key_pair(&key)?;
+
+            let created_at_ms = created_at_ms.unwrap_or_else(current_time_ms);
+            let sender = key_pair.public_key().to_vec();
+            let recipient = parse_32_bytes(&recipient)?.to_vec();
+            let transfer = Transfer { recipient, amount };
+            let kind = Some(Kind::Transfer(transfer));
+            let transaction_payload = TransactionPayload {
+                label: b"spb.transfer.v1.TransactionPayload".to_vec(),
+                created_at_ms,
+                sender,
+                nonce,
+                kind,
+            };
+            let payload = transaction_payload.encode_to_vec();
+            let hash = hash(&payload).to_vec();
+            let signature = key_pair.sign(&payload).to_vec();
+            let signed_transaction = SignedTransaction {
+                payload,
+                hash,
+                signature,
+            };
+            let transaction_bytes = signed_transaction.encode_to_vec();
+            write_file(&out, &transaction_bytes, force)?;
+
+            println!("{}", hex::encode(signed_transaction.hash));
         }
         Command::Pubkey { key } => {
             let key_pair = read_key_pair(&key)?;
