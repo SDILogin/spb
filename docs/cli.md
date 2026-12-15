@@ -27,6 +27,8 @@ cargo run -p cli -- <COMMAND>
 | `spb create-proposal --type mint --key <KEY_FILE> --recipient <HEX> --amount <N> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned [mint proposal](mint.md). | `mint proposal generated` |
 | `spb create-proposal --type add_admin --key <KEY_FILE> --admin-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [add an admin](admin.md#add-an-admin). | `add admin proposal generated` |
 | `spb create-proposal --type remove_admin --key <KEY_FILE> --admin-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [remove an admin](admin.md#remove-an-admin). | `remove admin proposal generated` |
+| `spb create-proposal --type add_peer --key <KEY_FILE> --peer-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [add a peer](#peer-proposals). | `add peer proposal generated` |
+| `spb create-proposal --type remove_peer --key <KEY_FILE> --peer-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [remove a peer](#peer-proposals). | `remove peer proposal generated` |
 | `spb sign-proposal --proposal <FILE> --key <KEY_FILE> --out <FILE>` | Adds an admin signature to the existing signatures. | No output on success. |
 | `spb submit-proposal --proposal <FILE> --url <URL>` | Sends the signed proposal to a peer. | `proposal accepted` if the change succeeded. |
 
@@ -42,8 +44,9 @@ cargo run -p cli -- <COMMAND>
 | `--nonce <N>` | For registration or transfer, use the signing account’s nonce plus 1. For a proposal, use the shared governance nonce plus 1. Both start at 0. |
 | `--created-at-ms <MS>` | The time of the genesis, transaction or proposal in Unix milliseconds. The default is the current time. |
 | `--transaction <FILE>` | A file from `register-account` or `transfer`. |
-| `--type <TYPE>` | Use `mint` with `--recipient` and `--amount`. Use `add_admin` or `remove_admin` with `--admin-pub-key`. |
+| `--type <TYPE>` | Use `mint` with `--recipient` and `--amount`. Use `add_admin` or `remove_admin` with `--admin-pub-key`. Use `add_peer` or `remove_peer` with `--peer-pub-key`. |
 | `--admin-pub-key <HEX>` | Public key of the admin to add or remove. The key can belong to an existing account. |
+| `--peer-pub-key <HEX>` | Public key of the peer to add or remove. |
 | `--recipient <HEX>` | Public key of a registered account. |
 | `--amount <N>` | Amount to mint or transfer. The ledger requires a positive value. |
 | `--proposal <FILE>` | A file from `create-proposal` or `sign-proposal`. |
@@ -101,7 +104,7 @@ Replace `<ALICE_HEX>` with the public key from the `keygen` output.
 The admin uses nonce 1 for its first transaction, nonce 2 for the next, and so on.
 
 Start the peer with this genesis and peer key as described in [transport.md](transport.md). Send the registration to the peer.
-The peer accepts it only if the genesis has one peer. See [transport.md](transport.md).
+The peer can commit it only if it is the sole current peer. See [transport.md](transport.md).
 
 ```bash
 spb submit-transaction --transaction alice-registration.bin --url http://localhost:50051
@@ -195,3 +198,28 @@ spb submit-proposal --proposal both-votes.bin --url "$URL"
 
 Alice keeps her account, balance and account nonce. She can still transfer funds.
 **Keep at least one admin.** Removing the last admin permanently prevents account registration and governance changes.
+
+## Peer proposals
+
+**Adding a second peer stops further block production with the current transport.**
+Each peer signs its own block and cannot collect other peers’ signatures.
+With two peers, both must sign each new block, including a block to remove a peer.
+Admin signatures approve the proposal. They do not count as peer signatures on the block.
+
+The following example creates and signs a proposal without submitting it.
+It uses the same admin and `URL` as the examples above.
+
+```bash
+PEER2=$(spb keygen --out network/peer2.key)
+LAST=$(spb governance-nonce --url "$URL")
+spb create-proposal --type add_peer --key network/admin.key --peer-pub-key "$PEER2" --nonce "$((LAST + 1))" --out add-peer.bin
+spb sign-proposal --proposal add-peer.bin --key network/admin.key --out add-peer-signed.bin
+```
+
+To prepare a removal proposal, use `--type remove_peer` and the current peer’s public key.
+Read the governance nonce again before creating the proposal.
+
+If the ledger stores a proposal to remove the last peer, the CLI reports `LastPeer`.
+The peer stays in the list and the governance nonce advances.
+If the block lacks peer signatures, the CLI reports `NotEnoughSignatures` and the nonce stays unchanged.
+See [peer rules](governance.md#peers) and [proposal submission](transport.md#submit-a-governance-proposal).

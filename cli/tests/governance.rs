@@ -2,7 +2,9 @@ use std::fs;
 use std::path::Path;
 
 use data_model::spb::governance::v1::governance_proposal_payload::Kind;
-use data_model::spb::governance::v1::{GovernanceProposalPayload, Mint, SignedGovernanceProposal};
+use data_model::spb::governance::v1::{
+    AddPeer, GovernanceProposalPayload, Mint, RemovePeer, SignedGovernanceProposal,
+};
 use prost::Message;
 
 mod common;
@@ -107,11 +109,13 @@ fn missing_proposal_arguments_report_the_missing_field_and_write_no_file() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
-    let cases: [(&str, &[&str], &str); 4] = [
+    let cases: [(&str, &[&str], &str); 6] = [
         ("mint", &["--amount", "1"], "recipient"),
         ("mint", &["--recipient", &admin], "amount"),
         ("add_admin", &[], "admin_pub_key"),
         ("remove_admin", &[], "admin_pub_key"),
+        ("add_peer", &[], "peer_pub_key"),
+        ("remove_peer", &[], "peer_pub_key"),
     ];
     for (kind, options, missing) in cases {
         let mut args = vec![
@@ -289,5 +293,119 @@ async fn adding_and_removing_an_admin_changes_the_required_votes() {
         spb(dir, &["balance", "--key", "other.key", "--url", &url]).unwrap(),
         "10"
     );
+    server.abort();
+}
+
+fn create_peer_change(
+    dir: &Path,
+    kind: &str,
+    target: &str,
+    nonce: &str,
+    out: &str,
+) -> Result<String, String> {
+    spb(
+        dir,
+        &[
+            "create-proposal",
+            "--type",
+            kind,
+            "--key",
+            "admin.key",
+            "--peer-pub-key",
+            target,
+            "--nonce",
+            nonce,
+            "--created-at-ms",
+            "42",
+            "--out",
+            out,
+        ],
+    )
+}
+
+#[test]
+fn peer_proposals_encode_the_target_key_and_start_unsigned() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let peer = crypto::KeyPair::generate().public_key();
+    for (kind, expected) in [
+        (
+            "add_peer",
+            Kind::AddPeer(AddPeer {
+                peer_public_key: peer.to_vec(),
+            }),
+        ),
+        (
+            "remove_peer",
+            Kind::RemovePeer(RemovePeer {
+                peer_public_key: peer.to_vec(),
+            }),
+        ),
+    ] {
+        create_peer_change(dir, kind, &hex::encode(peer), "7", kind).unwrap();
+        let proposal = read_proposal(dir, kind);
+        assert!(proposal.signatures.is_empty());
+        let payload = GovernanceProposalPayload::decode(proposal.payload.as_slice()).unwrap();
+        assert_eq!(
+            payload.label,
+            b"spb.governance.v1.GovernanceProposalPayload"
+        );
+        assert_eq!(payload.sender, hex::decode(&admin).unwrap());
+        assert_eq!(payload.nonce, 7);
+        assert_eq!(payload.created_at_ms, 42);
+        assert_eq!(payload.kind, Some(expected));
+    }
+}
+
+#[test]
+fn invalid_peer_keys_write_no_proposal() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    for kind in ["add_peer", "remove_peer"] {
+        for target in ["zz".repeat(32), "ab".repeat(31), "ab".repeat(33)] {
+            assert!(create_peer_change(dir, kind, &target, "1", "invalid.bin").is_err());
+            assert!(!dir.join("invalid.bin").exists());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn last_peer_failure_consumes_the_nonce_but_insufficient_peer_signatures_do_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let peer = crypto::KeyPair::generate();
+    let first = hex::encode(peer.public_key());
+    let second = hex::encode(crypto::KeyPair::generate().public_key());
+    let (url, server) = common::start_peer_with_key(&admin, peer).await;
+    let nonce = || spb(dir, &["governance-nonce", "--url", &url]).unwrap();
+    let submit = |kind: &str, target: &str, number: &str| {
+        let input = format!("proposal-{number}.bin");
+        let signed = format!("signed-{number}.bin");
+        create_peer_change(dir, kind, target, number, &input).unwrap();
+        sign(dir, "admin.key", &input, &signed).unwrap();
+        spb(
+            dir,
+            &["submit-proposal", "--proposal", &signed, "--url", &url],
+        )
+    };
+
+    assert_eq!(
+        submit("remove_peer", &first, "1").unwrap_err().trim(),
+        "error: LastPeer"
+    );
+    assert_eq!(nonce(), "1");
+    assert_eq!(
+        submit("add_peer", &second, "2").unwrap(),
+        "proposal accepted"
+    );
+    assert_eq!(nonce(), "2");
+
+    // The new peer set must approve the block that would remove the second peer.
+    let error = submit("remove_peer", &second, "3").unwrap_err();
+    assert!(error.contains("NotEnoughSignatures"), "{error}");
+    assert_eq!(nonce(), "2");
     server.abort();
 }

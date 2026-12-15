@@ -31,7 +31,16 @@ pub async fn start_peer(
     String,
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 ) {
-    let peer = KeyPair::generate();
+    start_peer_with_key(admin, KeyPair::generate()).await
+}
+
+pub async fn start_peer_with_key(
+    admin: &str,
+    peer: KeyPair,
+) -> (
+    String,
+    tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+) {
     let genesis = Genesis {
         admins_public_keys: vec![hex::decode(admin).unwrap()],
         peers_public_keys: vec![peer.public_key().to_vec()],

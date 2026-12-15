@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use data_model::spb::governance::v1::{
-    AddAdmin, AdminSignature, GovernanceProposalPayload, Mint, RemoveAdmin,
+    AddAdmin, AddPeer, AdminSignature, GovernanceProposalPayload, Mint, RemoveAdmin, RemovePeer,
     SignedGovernanceProposal, governance_proposal_payload,
 };
 use transport::spb::transport::v1::peer_service_client::PeerServiceClient;
@@ -143,19 +143,23 @@ enum Command {
         #[arg(long)]
         url: String,
     },
-    /// Creates an unsigned mint or admin proposal. Replaces the output file if it exists.
+    /// Creates an unsigned mint, admin or peer proposal. Replaces the output file if it exists.
     CreateProposal {
         /// Private key file used to derive the sender address.
         #[arg(long)]
         key: PathBuf,
 
-        /// Proposal type. Supported values: mint, add_admin, remove_admin
+        /// Proposal type. Supported values are mint, add_admin, remove_admin, add_peer and remove_peer.
         #[arg(long = "type")]
         proposal_type: String,
 
         /// Public key in hex. Required for add_admin and remove_admin.
         #[arg(long)]
         admin_pub_key: Option<String>,
+
+        /// Public key in hex. Required for add_peer and remove_peer.
+        #[arg(long)]
+        peer_pub_key: Option<String>,
 
         /// Last governance nonce plus one, independent of the account nonce.
         #[arg(long)]
@@ -350,6 +354,7 @@ fn run(command: Command) -> Result<(), String> {
             key,
             proposal_type,
             admin_pub_key,
+            peer_pub_key,
             nonce,
             amount,
             recipient,
@@ -402,6 +407,34 @@ fn run(command: Command) -> Result<(), String> {
 
                 println!("remove admin proposal generated");
             }
+            "add_peer" => {
+                let sender_key_pair = read_key_pair(&key)?;
+                let sender: [u8; 32] = sender_key_pair.public_key();
+                let Some(peer_pub_key) = peer_pub_key else {
+                    return Err("peer_pub_key param is mandatory for add peer proposal".to_string());
+                };
+                let peer_pub_key: [u8; 32] = parse_32_bytes(&peer_pub_key)?;
+                let add_peer_proposal_bytes =
+                    generate_add_peer_proposal(sender, peer_pub_key, nonce, created_at_ms);
+                write_file(&out, &add_peer_proposal_bytes, true)?;
+
+                println!("add peer proposal generated");
+            }
+            "remove_peer" => {
+                let sender_key_pair = read_key_pair(&key)?;
+                let sender: [u8; 32] = sender_key_pair.public_key();
+                let Some(peer_pub_key) = peer_pub_key else {
+                    return Err(
+                        "peer_pub_key param is mandatory for remove peer proposal".to_string()
+                    );
+                };
+                let peer_pub_key: [u8; 32] = parse_32_bytes(&peer_pub_key)?;
+                let remove_peer_proposal_bytes =
+                    generate_remove_peer_proposal(sender, peer_pub_key, nonce, created_at_ms);
+                write_file(&out, &remove_peer_proposal_bytes, true)?;
+
+                println!("remove peer proposal generated");
+            }
             _ => return Err(format!("unknown proposal type {proposal_type}")),
         },
         Command::SignProposal { proposal, key, out } => {
@@ -451,6 +484,30 @@ fn run(command: Command) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn generate_add_peer_proposal(
+    sender: [u8; 32],
+    peer: [u8; 32],
+    nonce: u64,
+    created_at_ms: Option<u64>,
+) -> Vec<u8> {
+    let peer_public_key = peer.to_vec();
+    let add_peer = AddPeer { peer_public_key };
+    let kind = governance_proposal_payload::Kind::AddPeer(add_peer);
+    generate_unsigned_governance_proposal(sender, nonce, created_at_ms, kind)
+}
+
+fn generate_remove_peer_proposal(
+    sender: [u8; 32],
+    peer: [u8; 32],
+    nonce: u64,
+    created_at_ms: Option<u64>,
+) -> Vec<u8> {
+    let peer_public_key = peer.to_vec();
+    let remove_peer = RemovePeer { peer_public_key };
+    let kind = governance_proposal_payload::Kind::RemovePeer(remove_peer);
+    generate_unsigned_governance_proposal(sender, nonce, created_at_ms, kind)
 }
 
 fn generate_add_admin_proposal(

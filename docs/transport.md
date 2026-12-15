@@ -36,7 +36,10 @@ If two transactions arrive at the same time, the second waits for the first bloc
 
 The ledger accepts a block only if more than half of the peers signed it.
 The peer adds only its own signature.
-Thus the ledger accepts the block only if the genesis has one peer.
+A single signature is enough only when the signer is the sole current peer.
+The ledger uses the peer list from before the block to check its signatures.
+A block that adds a second peer can therefore succeed, but the next block needs both signatures.
+The transport cannot yet collect the second signature. See [peer proposals](cli.md#peer-proposals).
 
 The peer returns one of these results:
 
