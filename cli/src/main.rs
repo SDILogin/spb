@@ -191,6 +191,7 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Displays proposal details and verifies each signature offline.
     ShowProposal {
         #[arg(long)]
         file: PathBuf,
@@ -443,17 +444,16 @@ fn run(command: Command) -> Result<(), String> {
             _ => return Err(format!("unknown proposal type {proposal_type}")),
         },
         Command::ShowProposal { file } => {
-            let file_bytes = std::fs::read(&file)
-                .map_err(|error| format!("Failed to read file: {file:?}\n{error}"))?;
-            let signed_governance_proposal =
-                SignedGovernanceProposal::decode(file_bytes.as_slice()).map_err(|error| {
-                    format!("Failed to decode SignedGovernanceProposal from file content \n{error}")
-                })?;
-            let payload = GovernanceProposalPayload::decode(signed_governance_proposal.payload.as_slice())
-                .map_err(|error| format!("Failed to decode GovernanceProposalPayload from SignedGovernanceProposal payload \n{error}"))?;
-            let label: String = String::from_utf8(payload.label).map_err(|error| {
-                format!("Failed to decode utf-8 label from payload bytes \n{error}")
-            })?;
+            let file_bytes =
+                fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+            let proposal = SignedGovernanceProposal::decode(file_bytes.as_slice())
+                .map_err(|error| format!("invalid signed proposal: {error}"))?;
+            // Signatures and the hash cover the original bytes, including unknown protobuf fields.
+            let payload_bytes = proposal.payload.as_slice();
+            let payload = GovernanceProposalPayload::decode(payload_bytes)
+                .map_err(|error| format!("invalid proposal payload: {error}"))?;
+            let label = std::str::from_utf8(&payload.label)
+                .map_err(|error| format!("invalid proposal label: {error}"))?;
             let created_at_ms = i64::try_from(payload.created_at_ms).map_err(|error| {
                 format!(
                     "Failed to convert {} to i64\n{error}",
@@ -495,7 +495,8 @@ fn run(command: Command) -> Result<(), String> {
                 }
             }
 
-            println!("Label: {label}");
+            println!("Label: {}", label.escape_debug());
+            println!("Payload hash: {}", hex::encode(hash(payload_bytes)));
 
             let sender = hex::encode(payload.sender);
             println!("Sender: {sender}");
@@ -505,13 +506,22 @@ fn run(command: Command) -> Result<(), String> {
 
             println!("Timestamp: {datetime}");
 
-            if signed_governance_proposal.signatures.is_empty() {
+            if proposal.signatures.is_empty() {
                 println!("No signatures");
             } else {
-                println!("Signed by: ");
-                for signature in signed_governance_proposal.signatures {
-                    let public_key = hex::encode(signature.public_key);
-                    println!("{public_key}");
+                println!("Signatures:");
+                for entry in &proposal.signatures {
+                    let valid = match (
+                        entry.public_key.as_slice().try_into(),
+                        entry.signature.as_slice().try_into(),
+                    ) {
+                        (Ok(key), Ok(signature)) => {
+                            crypto::verify_signature(key, payload_bytes, signature)
+                        }
+                        _ => false,
+                    };
+                    let status = if valid { "valid" } else { "invalid" };
+                    println!("{}: {status}", hex::encode(&entry.public_key));
                 }
             }
         }

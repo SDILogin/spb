@@ -409,3 +409,113 @@ async fn last_peer_failure_consumes_the_nonce_but_insufficient_peer_signatures_d
     assert_eq!(nonce(), "2");
     server.abort();
 }
+
+fn show(dir: &Path, file: &str) -> Result<String, String> {
+    spb(dir, &["show-proposal", "--file", file])
+}
+
+#[test]
+fn show_proposal_displays_unsigned_mint_details() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let recipient = hex::encode(crypto::KeyPair::generate().public_key());
+    create(dir, "mint", &recipient, "100", "7").unwrap();
+    let proposal = read_proposal(dir, "proposal.bin");
+    let hash = hex::encode(crypto::hash(&proposal.payload));
+    let output = show(dir, "proposal.bin").unwrap();
+    for line in [
+        "Proposal: Mint",
+        &format!("Recipient: {recipient}"),
+        "Amount: 100",
+        "Label: spb.governance.v1.GovernanceProposalPayload",
+        &format!("Payload hash: {hash}"),
+        &format!("Sender: {admin}"),
+        "Nonce: 7",
+        "Timestamp: 1970-01-01 00:00:00.042 UTC",
+        "No signatures",
+    ] {
+        assert!(
+            output.lines().any(|s| s == line),
+            "missing {line} in {output}"
+        );
+    }
+}
+
+#[test]
+fn show_proposal_identifies_admin_and_peer_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let target = hex::encode(crypto::KeyPair::generate().public_key());
+    for (kind, action, role) in [
+        ("add_admin", "Add admin", "Admin"),
+        ("remove_admin", "Remove admin", "Admin"),
+        ("add_peer", "Add peer", "Peer"),
+        ("remove_peer", "Remove peer", "Peer"),
+    ] {
+        if role == "Admin" {
+            create_admin_change(dir, kind, &target, "1", kind).unwrap();
+        } else {
+            create_peer_change(dir, kind, &target, "1", kind).unwrap();
+        }
+        let output = show(dir, kind).unwrap();
+        assert!(output.contains(&format!("Proposal: {action}\n")));
+        assert!(output.contains(&format!("{role} public key: {target}\n")));
+    }
+}
+
+#[test]
+fn show_proposal_checks_each_signature_against_the_original_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let admin = spb(dir, &["keygen", "--out", "admin.key"]).unwrap();
+    let other = spb(dir, &["keygen", "--out", "other.key"]).unwrap();
+    create(dir, "mint", &other, "100", "1").unwrap();
+    let mut proposal = read_proposal(dir, "proposal.bin");
+    // An unknown field distinguishes the original bytes from a re-encoded payload.
+    proposal.payload.extend_from_slice(&[0x78, 1]);
+    let hash = hex::encode(crypto::hash(&proposal.payload));
+    fs::write(dir.join("unsigned.bin"), proposal.encode_to_vec()).unwrap();
+    sign(dir, "admin.key", "unsigned.bin", "first.bin").unwrap();
+    sign(dir, "other.key", "first.bin", "both.bin").unwrap();
+    let output = show(dir, "both.bin").unwrap();
+    assert!(output.contains(&format!("Payload hash: {hash}")));
+    assert!(output.contains(&format!("{admin}: valid")));
+    assert!(output.contains(&format!("{other}: valid")));
+
+    let mut signed = read_proposal(dir, "both.bin");
+    signed.signatures[0].signature[0] ^= 1;
+    let mut short_key = signed.signatures[1].clone();
+    short_key.public_key.truncate(31);
+    let mut short_signature = signed.signatures[1].clone();
+    short_signature.signature.truncate(63);
+    signed.signatures.insert(0, short_key);
+    signed.signatures.insert(1, short_signature);
+    fs::write(dir.join("mixed.bin"), signed.encode_to_vec()).unwrap();
+    let output = show(dir, "mixed.bin").unwrap();
+    assert!(output.contains(&format!("Payload hash: {hash}")));
+    assert!(output.contains(&format!("{}: invalid", &other[..62])));
+    assert!(output.contains(&format!("{other}: invalid")));
+    assert!(output.contains(&format!("{admin}: invalid")));
+    assert!(output.contains(&format!("{other}: valid")));
+}
+
+#[test]
+fn show_proposal_rejects_unreadable_or_malformed_proposals() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(show(dir, "missing.bin").is_err());
+    for bytes in [
+        vec![0xff],
+        SignedGovernanceProposal {
+            payload: vec![0xff],
+            signatures: vec![],
+        }
+        .encode_to_vec(),
+        SignedGovernanceProposal::default().encode_to_vec(),
+    ] {
+        fs::write(dir.join("bad.bin"), bytes).unwrap();
+        assert!(show(dir, "bad.bin").is_err());
+    }
+}

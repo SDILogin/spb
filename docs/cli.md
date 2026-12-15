@@ -29,6 +29,7 @@ cargo run -p cli -- <COMMAND>
 | `spb create-proposal --type remove_admin --key <KEY_FILE> --admin-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [remove an admin](admin.md#remove-an-admin). | `remove admin proposal generated` |
 | `spb create-proposal --type add_peer --key <KEY_FILE> --peer-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [add a peer](#peer-proposals). | `add peer proposal generated` |
 | `spb create-proposal --type remove_peer --key <KEY_FILE> --peer-pub-key <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Writes an unsigned proposal to [remove a peer](#peer-proposals). | `remove peer proposal generated` |
+| `spb show-proposal --file <FILE>` | [Inspects a proposal](#inspect-a-proposal) offline. | Proposal details, payload hash and signature status for each public key. |
 | `spb sign-proposal --proposal <FILE> --key <KEY_FILE> --out <FILE>` | Adds an admin signature to the existing signatures. | No output on success. |
 | `spb submit-proposal --proposal <FILE> --url <URL>` | Sends the signed proposal to a peer. | `proposal accepted` if the change succeeded. |
 
@@ -49,6 +50,7 @@ cargo run -p cli -- <COMMAND>
 | `--peer-pub-key <HEX>` | Public key of the peer to add or remove. |
 | `--recipient <HEX>` | Public key of a registered account. |
 | `--amount <N>` | Amount to mint or transfer. The ledger requires a positive value. |
+| `--file <FILE>` | A signed or unsigned proposal file to inspect with `show-proposal`. |
 | `--proposal <FILE>` | A file from `create-proposal` or `sign-proposal`. |
 | `--url <URL>` | The URL of the peer, with the scheme. For example, `http://localhost:50051`. Without `http://`, the connection fails. |
 | `--force` | Allows `keygen`, `genesis`, `register-account` and `transfer` to replace an existing file. |
@@ -139,7 +141,9 @@ URL=http://localhost:50051
 ALICE=$(spb pubkey --key alice.key)
 LAST=$(spb governance-nonce --url "$URL")
 spb create-proposal --type mint --key network/admin.key --recipient "$ALICE" --amount 100 --nonce "$((LAST + 1))" --out mint.bin
+spb show-proposal --file mint.bin
 spb sign-proposal --proposal mint.bin --key network/admin.key --out signed-mint.bin
+spb show-proposal --file signed-mint.bin
 spb submit-proposal --proposal signed-mint.bin --url "$URL"
 spb balance --key alice.key --url "$URL"
 ```
@@ -150,6 +154,23 @@ until more than half of the admins have signed the same payload.
 If submission fails, the CLI exits with code 1. A rejected proposal leaves the nonce unchanged.
 If the peer stored the block but the mint failed, the nonce advanced.
 Read the governance nonce again before creating a replacement proposal.
+
+## Inspect a proposal
+
+Run `spb show-proposal --file mint.bin` before signing. Check the proposal type, target public key,
+mint amount if present, sender, label, governance nonce and UTC timestamp.
+
+The payload hash is the Blake2b-256 hash of the original payload bytes, printed in hex.
+Adding signatures leaves this hash unchanged. Compare the hash before and after signing
+to check that the payload stayed the same.
+
+An unsigned proposal shows `No signatures`. Otherwise, the CLI lists each public key in hex
+with `valid` or `invalid`. It verifies each Ed25519 signature against the original payload bytes.
+A malformed key or signature counts as invalid. The CLI continues checking the other entries.
+
+A successful exit means the CLI could display the proposal. Check each signature status separately.
+Only the ledger can check current admin membership, the governance nonce and the voting majority.
+Duplicate signatures from the same admin count as one vote. See [governance](governance.md#votes).
 
 ## Transfer from Alice to Bob
 
