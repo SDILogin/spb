@@ -20,6 +20,7 @@ cargo run -p cli -- <COMMAND>
 | `spb show-genesis <FILE>` | Reads a genesis file. | The time, the admin keys, the peer keys, and the genesis hash. |
 | `spb register-account --admin <KEY_FILE> --account <HEX> --nonce <N> [--created-at-ms <MS>] --out <FILE>` | Makes an account registration. The admin signs it. Writes the `SignedTransaction` bytes to `<FILE>`. | The transaction hash in hex. |
 | `spb transfer --key <KEY_FILE> --recipient <HEX> --amount <N> --nonce <N> [--created-at-ms <MS>] --out <FILE> [--force]` | Signs a [transfer](transfer.md) with the sender’s key and writes the transaction to a file. | The transaction hash in hex. |
+| `spb show-transaction --file <FILE>` | [Inspects a signed transaction](#inspect-a-transaction) offline. | Transaction details, stored hash, hash status and signature status. |
 | `spb submit-transaction --transaction <FILE> --url <URL>` | Sends a transaction file to a peer. See [transport.md](transport.md). | `transaction accepted` when the peer applied the transaction. |
 | `spb balance --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The balance of the account. |
 | `spb nonce --key <KEY_FILE> --url <URL>` | Reads the account of the key from a peer. | The last nonce of the account. Use this value plus 1 as the next `--nonce`. |
@@ -50,7 +51,7 @@ cargo run -p cli -- <COMMAND>
 | `--peer-pub-key <HEX>` | Public key of the peer to add or remove. |
 | `--recipient <HEX>` | Public key of a registered account. |
 | `--amount <N>` | Amount to mint or transfer. The ledger requires a positive value. |
-| `--file <FILE>` | A signed or unsigned proposal file to inspect with `show-proposal`. |
+| `--file <FILE>` | A signed transaction for `show-transaction` or a proposal for `show-proposal`. |
 | `--proposal <FILE>` | A file from `create-proposal` or `sign-proposal`. |
 | `--url <URL>` | The URL of the peer, with the scheme. For example, `http://localhost:50051`. Without `http://`, the connection fails. |
 | `--force` | Allows `keygen`, `genesis`, `register-account` and `transfer` to replace an existing file. |
@@ -131,6 +132,27 @@ If the peer has no account for the key, the tool shows this error:
 error: NotFound: account not found
 ```
 
+## Inspect a transaction
+
+Use the file from `register-account` or `transfer`. Inspection needs no private key or running peer.
+
+```bash
+spb show-transaction --file alice-registration.bin
+```
+
+Both transaction types show the sender, nonce, UTC timestamp, label and stored transaction hash.
+A registration also shows the new account’s public key. A transfer shows the recipient and amount.
+
+The CLI checks the original payload bytes twice.
+
+- `Hash: valid` means the stored hash matches the Blake2b-256 hash of the payload. A mismatch also prints the computed hash.
+- `Signature: valid` means the sender’s Ed25519 signature verifies against the payload. Changing only the stored hash leaves the signature valid.
+
+Check both results before submitting. The command exits successfully even if either check reports
+`invalid`. It exits with code 1 if it cannot read or decode the file, the transaction label is wrong,
+the kind is missing or the timestamp is out of range. The ledger still checks permissions,
+account registration, balances and nonces when you submit the transaction.
+
 ## Mint to the registered account
 
 With the peer from the example above, the single admin can approve a mint.
@@ -185,6 +207,7 @@ spb submit-transaction --transaction bob-registration.bin --url "$URL"
 
 LAST=$(spb nonce --key alice.key --url "$URL")
 spb transfer --key alice.key --recipient "$BOB" --amount 25 --nonce "$((LAST + 1))" --out transfer.bin
+spb show-transaction --file transfer.bin
 spb submit-transaction --transaction transfer.bin --url "$URL"
 spb balance --key alice.key --url "$URL"
 spb balance --key bob.key --url "$URL"

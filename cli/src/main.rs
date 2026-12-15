@@ -24,6 +24,8 @@ use data_model::spb::transfer::v1::{
 use data_model::spb::v1::Genesis;
 use prost::Message;
 
+const TRANSACTION_LABEL: &str = "spb.transfer.v1.TransactionPayload";
+
 /// Manages keys, genesis files, transactions and governance proposals for SPB.
 #[derive(Parser)]
 #[command(version, about)]
@@ -110,6 +112,12 @@ enum Command {
         /// Overwrites the file if it exists.
         #[arg(long)]
         force: bool,
+    },
+    /// Displays a transfer or account registration and checks its hash and signature offline.
+    ShowTransaction {
+        /// File containing a signed transaction.
+        #[arg(long)]
+        file: PathBuf,
     },
     /// Sends a signed transaction file to a peer.
     SubmitTransaction {
@@ -239,7 +247,7 @@ fn run(command: Command) -> Result<(), String> {
             let transfer = Transfer { recipient, amount };
             let kind = Some(Kind::Transfer(transfer));
             let transaction_payload = TransactionPayload {
-                label: b"spb.transfer.v1.TransactionPayload".to_vec(),
+                label: TRANSACTION_LABEL.as_bytes().to_vec(),
                 created_at_ms,
                 sender,
                 nonce,
@@ -303,7 +311,7 @@ fn run(command: Command) -> Result<(), String> {
             let account_registration = AccountRegistration { account };
             let kind_account_registration = Kind::AccountRegistration(account_registration);
             let transaction_payload = TransactionPayload {
-                label: b"spb.transfer.v1.TransactionPayload".to_vec(),
+                label: TRANSACTION_LABEL.as_bytes().to_vec(),
                 created_at_ms,
                 sender: key_pair.public_key().to_vec(),
                 nonce,
@@ -322,6 +330,7 @@ fn run(command: Command) -> Result<(), String> {
             println!("hash: {}", hex::encode(signed_transaction.hash));
         }
 
+        Command::ShowTransaction { file } => show_transaction(&file)?,
         Command::SubmitTransaction { transaction, url } => {
             tokio::runtime::Runtime::new()
                 .map_err(|error| format!("cannot start the async runtime: {error}"))?
@@ -454,15 +463,7 @@ fn run(command: Command) -> Result<(), String> {
                 .map_err(|error| format!("invalid proposal payload: {error}"))?;
             let label = std::str::from_utf8(&payload.label)
                 .map_err(|error| format!("invalid proposal label: {error}"))?;
-            let created_at_ms = i64::try_from(payload.created_at_ms).map_err(|error| {
-                format!(
-                    "Failed to convert {} to i64\n{error}",
-                    payload.created_at_ms
-                )
-            })?;
-            let Some(datetime) = DateTime::<Utc>::from_timestamp_millis(created_at_ms) else {
-                return Err(format!("Failed to convert {created_at_ms} to DateTime"));
-            };
+            let datetime = utc_timestamp(payload.created_at_ms)?;
             let Some(kind) = payload.kind else {
                 return Err("Kind not set in GovernanceProposalPayload".to_string());
             };
@@ -511,16 +512,8 @@ fn run(command: Command) -> Result<(), String> {
             } else {
                 println!("Signatures:");
                 for entry in &proposal.signatures {
-                    let valid = match (
-                        entry.public_key.as_slice().try_into(),
-                        entry.signature.as_slice().try_into(),
-                    ) {
-                        (Ok(key), Ok(signature)) => {
-                            crypto::verify_signature(key, payload_bytes, signature)
-                        }
-                        _ => false,
-                    };
-                    let status = if valid { "valid" } else { "invalid" };
+                    let status =
+                        signature_status(&entry.public_key, payload_bytes, &entry.signature);
                     println!("{}: {status}", hex::encode(&entry.public_key));
                 }
             }
@@ -772,6 +765,69 @@ fn write_file(path: &Path, bytes: &[u8], force: bool) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))?;
     file.write_all(bytes)
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn show_transaction(file: &Path) -> Result<(), String> {
+    let bytes = fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let transaction = SignedTransaction::decode(bytes.as_slice())
+        .map_err(|error| format!("invalid signed transaction: {error}"))?;
+    let payload = TransactionPayload::decode(transaction.payload.as_slice())
+        .map_err(|error| format!("invalid transaction payload: {error}"))?;
+    // A governance payload can also decode as a transaction.
+    if payload.label != TRANSACTION_LABEL.as_bytes() {
+        return Err("invalid transaction label".to_string());
+    }
+    let datetime = utc_timestamp(payload.created_at_ms)?;
+    match payload.kind.ok_or("missing transaction kind")? {
+        Kind::Transfer(transfer) => {
+            println!("Transaction: Transfer");
+            println!("Recipient: {}", hex::encode(transfer.recipient));
+            println!("Amount: {}", transfer.amount);
+        }
+        Kind::AccountRegistration(registration) => {
+            println!("Transaction: Account registration");
+            println!("Account public key: {}", hex::encode(registration.account));
+        }
+    }
+    println!("Label: {TRANSACTION_LABEL}");
+    println!("Sender: {}", hex::encode(&payload.sender));
+    println!("Nonce: {}", payload.nonce);
+    println!("Timestamp: {datetime}");
+
+    // Re-encoding the decoded payload can drop unknown protobuf fields.
+    let computed_hash = hash(&transaction.payload);
+    println!("Transaction hash: {}", hex::encode(&transaction.hash));
+    if transaction.hash == computed_hash {
+        println!("Hash: valid");
+    } else {
+        println!("Hash: invalid");
+        println!("Computed hash: {}", hex::encode(computed_hash));
+    }
+    let status = signature_status(
+        &payload.sender,
+        &transaction.payload,
+        &transaction.signature,
+    );
+    println!("Signature: {status}");
+    Ok(())
+}
+
+fn signature_status(public_key: &[u8], payload: &[u8], signature: &[u8]) -> &'static str {
+    let (Ok(key), Ok(signature)) = (public_key.try_into(), signature.try_into()) else {
+        return "invalid";
+    };
+    if crypto::verify_signature(key, payload, signature) {
+        "valid"
+    } else {
+        "invalid"
+    }
+}
+
+fn utc_timestamp(millis: u64) -> Result<DateTime<Utc>, String> {
+    i64::try_from(millis)
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+        .ok_or_else(|| format!("timestamp out of range: {millis}"))
 }
 
 fn current_time_ms() -> u64 {
