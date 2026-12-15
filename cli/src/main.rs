@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -189,6 +190,10 @@ enum Command {
 
         #[arg(long)]
         out: PathBuf,
+    },
+    ShowProposal {
+        #[arg(long)]
+        file: PathBuf,
     },
     /// Sends a signed governance proposal to a peer.
     SubmitProposal {
@@ -437,6 +442,79 @@ fn run(command: Command) -> Result<(), String> {
             }
             _ => return Err(format!("unknown proposal type {proposal_type}")),
         },
+        Command::ShowProposal { file } => {
+            let file_bytes = std::fs::read(&file)
+                .map_err(|error| format!("Failed to read file: {file:?}\n{error}"))?;
+            let signed_governance_proposal =
+                SignedGovernanceProposal::decode(file_bytes.as_slice()).map_err(|error| {
+                    format!("Failed to decode SignedGovernanceProposal from file content \n{error}")
+                })?;
+            let payload = GovernanceProposalPayload::decode(signed_governance_proposal.payload.as_slice())
+                .map_err(|error| format!("Failed to decode GovernanceProposalPayload from SignedGovernanceProposal payload \n{error}"))?;
+            let label: String = String::from_utf8(payload.label).map_err(|error| {
+                format!("Failed to decode utf-8 label from payload bytes \n{error}")
+            })?;
+            let created_at_ms = i64::try_from(payload.created_at_ms).map_err(|error| {
+                format!(
+                    "Failed to convert {} to i64\n{error}",
+                    payload.created_at_ms
+                )
+            })?;
+            let Some(datetime) = DateTime::<Utc>::from_timestamp_millis(created_at_ms) else {
+                return Err(format!("Failed to convert {created_at_ms} to DateTime"));
+            };
+            let Some(kind) = payload.kind else {
+                return Err("Kind not set in GovernanceProposalPayload".to_string());
+            };
+            match kind {
+                governance_proposal_payload::Kind::AddAdmin(add_admin) => {
+                    println!("Proposal: Add admin");
+                    let admin_pub_key_hex = hex::encode(add_admin.admin_public_key);
+                    println!("Admin public key: {admin_pub_key_hex}");
+                }
+                governance_proposal_payload::Kind::RemoveAdmin(remove_admin) => {
+                    println!("Proposal: Remove admin");
+                    let admin_pub_key_hex = hex::encode(remove_admin.admin_public_key);
+                    println!("Admin public key: {admin_pub_key_hex}");
+                }
+                governance_proposal_payload::Kind::AddPeer(add_peer) => {
+                    println!("Proposal: Add peer");
+                    let peer_pub_key_hex = hex::encode(add_peer.peer_public_key);
+                    println!("Peer public key: {peer_pub_key_hex}");
+                }
+                governance_proposal_payload::Kind::RemovePeer(remove_peer) => {
+                    println!("Proposal: Remove peer");
+                    let peer_pub_key_hex = hex::encode(remove_peer.peer_public_key);
+                    println!("Peer public key: {peer_pub_key_hex}");
+                }
+                governance_proposal_payload::Kind::Mint(mint) => {
+                    println!("Proposal: Mint");
+                    let recipient = hex::encode(mint.recipient);
+                    println!("Recipient: {recipient}");
+                    println!("Amount: {}", mint.amount);
+                }
+            }
+
+            println!("Label: {label}");
+
+            let sender = hex::encode(payload.sender);
+            println!("Sender: {sender}");
+
+            let nonce = payload.nonce;
+            println!("Nonce: {nonce}");
+
+            println!("Timestamp: {datetime}");
+
+            if signed_governance_proposal.signatures.is_empty() {
+                println!("No signatures");
+            } else {
+                println!("Signed by: ");
+                for signature in signed_governance_proposal.signatures {
+                    let public_key = hex::encode(signature.public_key);
+                    println!("{public_key}");
+                }
+            }
+        }
         Command::SignProposal { proposal, key, out } => {
             let admin_key_pair = read_key_pair(&key)?;
             let proposal_bytes =
