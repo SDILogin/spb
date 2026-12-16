@@ -1,3 +1,8 @@
 target
 .git
 .claude
+network
+**/*.key
+**/.env
+**/.env.*
+*.bin

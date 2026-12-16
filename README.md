@@ -16,7 +16,10 @@ cargo test --locked --workspace
 
 ## Two-peer demo
 
-With Python 3 and `grpcurl` installed, run `./scripts/test_peer_bootstrap.py`.
+Start Docker and run `./scripts/test_peer_bootstrap.py` with Python 3, Cargo and
+`grpcurl` installed on the host. The script builds the peer image, runs two
+containers on a temporary Docker network and removes both containers and the
+network when the test finishes.
 
 Alice mints 10 tokens, transfers 2 to Bob and adds a second peer.
 After startup synchronization, both peers report height 4, Alice’s balance
