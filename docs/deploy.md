@@ -79,7 +79,10 @@ docker restart spb-peer1
 ```
 
 The ledger is in memory only.
-When the container starts again, the ledger starts again from the genesis.
+Without a bootstrap peer, each restart resets the ledger to genesis.
+To replay blocks from a running peer, pass `-e SPB_BOOTSTRAP_PEER_ADDRESS=http://peer1:50051`
+using a hostname reachable from the container. Both peers must use the same genesis file.
+See [startup synchronization](transport.md#startup-synchronization).
 
 ## Stop the peer
 

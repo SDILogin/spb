@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::error::Error;
+use std::fmt::Display;
 
 use crypto::{hash, verify_signature};
 use data_model::spb::governance::v1::governance_proposal_payload::Kind;
@@ -23,6 +25,35 @@ pub enum BlockError {
     EmptyBlock,
     Transaction(TransactionError),
     Proposal(ProposalError),
+}
+
+impl Display for BlockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let error_text = match self {
+            Self::InvalidFormat => "cannot decode the signed block or its payload",
+            Self::UnsignedBlock => "the block has no signatures",
+            Self::InvalidPeerKey => "the peer public key must be 32 bytes",
+            Self::NotPeerSignature => "a block signer is not a current peer",
+            Self::InvalidSignature => "a block signature is invalid",
+            Self::NotEnoughSignatures => "the block requires signatures from a majority of peers",
+            Self::InvalidHeight => "the block height must be one greater than the ledger height",
+            Self::InvalidPreviousHash => "the previous hash does not match the ledger's last hash",
+            Self::EmptyBlock => "the block contains no transactions or governance proposal",
+            Self::Transaction(_) => "invalid transaction",
+            Self::Proposal(_) => "invalid governance proposal",
+        };
+        f.write_str(error_text)
+    }
+}
+
+impl Error for BlockError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            BlockError::Transaction(transaction_error) => Some(transaction_error),
+            BlockError::Proposal(proposal_error) => Some(proposal_error),
+            _ => None,
+        }
+    }
 }
 
 impl From<TransactionError> for BlockError {
@@ -176,6 +207,27 @@ mod tests {
     use crate::*;
     use crypto::KeyPair;
     use data_model::spb::v1::SignedTransactionList;
+
+    #[test]
+    fn block_error_separates_context_from_the_underlying_cause() {
+        let transaction = BlockError::Transaction(TransactionError::InvalidNonce);
+        assert_eq!(transaction.to_string(), "invalid transaction");
+        assert_eq!(
+            transaction
+                .source()
+                .unwrap()
+                .downcast_ref::<TransactionError>(),
+            Some(&TransactionError::InvalidNonce)
+        );
+
+        let proposal = BlockError::Proposal(ProposalError::InvalidNonce);
+        assert_eq!(proposal.to_string(), "invalid governance proposal");
+        assert_eq!(
+            proposal.source().unwrap().downcast_ref::<ProposalError>(),
+            Some(&ProposalError::InvalidNonce)
+        );
+        assert!(BlockError::InvalidHeight.source().is_none());
+    }
 
     #[test]
     fn new_ledger_has_height_zero() {

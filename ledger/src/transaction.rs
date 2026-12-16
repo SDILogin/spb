@@ -6,6 +6,7 @@ use data_model::spb::transfer::v1::{
 use prost::Message;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use data_model::spb::v1::SignedTransactionList;
 
@@ -30,6 +31,37 @@ pub enum TransactionError {
     NotAdmin,
     InsufficientBalance,
     BalanceOverflow,
+}
+
+impl std::error::Error for TransactionError {}
+
+impl fmt::Display for TransactionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let error_text = match self {
+            Self::HashMismatch => "the transaction hash does not match the payload",
+            Self::MalformedPayload => "cannot decode the transaction payload",
+            Self::InvalidLabel => "the transaction payload label is invalid",
+            Self::MissingKind => "the transaction kind is missing",
+            Self::ZeroAmount => "the transfer amount must be greater than zero",
+            Self::InvalidSender => {
+                "the sender must be the 32-byte public key of a registered account"
+            }
+            Self::InvalidRecipient => {
+                "the recipient must be the 32-byte public key of a registered account"
+            }
+            Self::InvalidAccount => "the new account's public key must be 32 bytes",
+            Self::AccountAlreadyRegistered => "the account is already registered",
+            Self::SenderIsRecipient => "the sender and recipient must be different accounts",
+            Self::InvalidSignature => "the transaction signature is invalid",
+            Self::InvalidNonce => {
+                "the transaction nonce must be one greater than the sender's last nonce"
+            }
+            Self::NotAdmin => "only an admin can register an account",
+            Self::InsufficientBalance => "the sender has insufficient funds for this transfer",
+            Self::BalanceOverflow => "the transfer would exceed the recipient's maximum balance",
+        };
+        f.write_str(error_text)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -203,6 +235,14 @@ mod tests {
     use data_model::spb::governance::v1::Mint;
     use data_model::spb::governance::v1::governance_proposal_payload::Kind as ProposalKind;
     use data_model::to_protobuf_bytes;
+
+    #[test]
+    fn not_admin_message_explains_registration_permissions() {
+        assert_eq!(
+            TransactionError::NotAdmin.to_string(),
+            "only an admin can register an account"
+        );
+    }
 
     #[test]
     fn valid_transfer() {

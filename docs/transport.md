@@ -118,6 +118,7 @@ All transfers are also visible to any client through `GetBlocks`.
 | Environment variable | Value | Default |
 |---|---|---|
 | `SPB_LISTEN_ADDRESS` | The IP address and the port of the gRPC server. | `0.0.0.0:50051` |
+| `SPB_BOOTSTRAP_PEER_ADDRESS` | URL of a peer to synchronize from, including the scheme, for example `http://127.0.0.1:50051`. | Unset. Start from genesis alone. |
 | `SPB_GENESIS_FILE` | The path of the genesis file. | No default. The variable is necessary. |
 | `SPB_PEER_PRIVATE_KEY_FILE` | The path of the private key file of the peer. | No default. The variable is necessary. |
 
@@ -125,14 +126,47 @@ Use the `spb` command-line tool to make the genesis file and the key file. See [
 
 ## Start
 
-At start, the peer does these steps:
+1. Read the local private key and derive its public key.
+2. Build the ledger from the local [genesis file](genesis.md).
+3. If `SPB_BOOTSTRAP_PEER_ADDRESS` is set, synchronize from that peer.
+4. Check that the local public key belongs to the current peer list.
+5. Start the gRPC server.
 
-1. It reads the private key file and calculates its public key.
-2. It reads the genesis file and makes the ledger. See [genesis.md](genesis.md).
-3. It checks that its public key is in the peer list of the genesis.
-4. It starts the gRPC server.
+If any step fails, the server does not start.
 
-If one step fails, the peer stops and shows an error.
+## Startup synchronization
+
+Leave `SPB_BOOTSTRAP_PEER_ADDRESS` unset for the first peer.
+To join later, use the same original genesis file. The existing peer must first commit
+an `AddPeer` proposal for the joining peer’s public key. Keep the existing peer running
+because it stores its blocks in memory.
+
+For example, to start the second peer on the same machine after adding it:
+
+```bash
+SPB_LISTEN_ADDRESS=127.0.0.1:50052 \
+SPB_BOOTSTRAP_PEER_ADDRESS=http://127.0.0.1:50051 \
+SPB_GENESIS_FILE=network/genesis.bin \
+SPB_PEER_PRIVATE_KEY_FILE=network/peer2.key \
+cargo run -p transport
+```
+
+The joining peer reads the remote height with `GetHeight`. If it is behind, it calls
+`GetBlocks` with its local height and applies the original signed blocks in order.
+The ledger checks each block against the state from the previous height.
+A failed governance change still stores the block and advances the governance nonce,
+so replay continues. An invalid block, a gRPC error or a stream ending below the
+advertised height stops startup.
+
+After each stream, the joining peer checks the remote height again. If more blocks
+are available, it opens a new stream from the height it has reached.
+
+Synchronization runs only at startup. Equal heights alone do not prove that two
+peers have the same history. If there are no blocks, the first block’s previous hash
+cannot be used to check the genesis. Use a trusted bootstrap peer.
+
+**The current transport cannot collect signatures from multiple peers.** After a
+second peer joins, both can serve queries, but neither can commit another block alone.
 
 ## Run in Docker
 

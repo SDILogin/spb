@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 
 use crypto::verify_signature;
 use data_model::spb::governance::v1::governance_proposal_payload::Kind;
@@ -30,6 +31,38 @@ pub enum ProposalError {
     InvalidRecipient,
     ZeroAmount,
     BalanceOverflow,
+}
+
+impl std::error::Error for ProposalError {}
+
+impl fmt::Display for ProposalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let error_text = match self {
+            Self::InvalidFormat => "cannot decode the governance proposal payload",
+            Self::InvalidLabel => "the governance proposal payload label is invalid",
+            Self::UnsignedProposal => "the proposal has no signatures",
+            Self::NotEnoughVotes => {
+                "the proposal requires valid signatures from a majority of admins"
+            }
+            Self::InvalidNonce => {
+                "the proposal nonce must be one greater than the last governance nonce"
+            }
+            Self::MissingKind => "the governance proposal kind is missing",
+            Self::InvalidAdminKey => "the admin public key must be 32 bytes",
+            Self::AdminAlreadyExists => "the public key already belongs to an admin",
+            Self::NotAdmin => "the public key to remove is not in the admin list",
+            Self::InvalidPeerKey => "the peer public key must be 32 bytes",
+            Self::PeerAlreadyExists => "the public key already belongs to a peer",
+            Self::NotPeer => "the public key to remove is not in the peer list",
+            Self::LastPeer => "cannot remove the last peer",
+            Self::InvalidRecipient => {
+                "the mint recipient must be the 32-byte public key of a registered account"
+            }
+            Self::ZeroAmount => "the mint amount must be greater than zero",
+            Self::BalanceOverflow => "minting would exceed the recipient's maximum balance",
+        };
+        f.write_str(error_text)
+    }
 }
 
 impl Ledger {
@@ -178,6 +211,14 @@ mod tests {
     use crypto::KeyPair;
     use data_model::spb::transfer::v1::TransactionPayload;
     use data_model::to_protobuf_bytes;
+
+    #[test]
+    fn not_admin_message_explains_which_key_is_missing() {
+        assert_eq!(
+            ProposalError::NotAdmin.to_string(),
+            "the public key to remove is not in the admin list"
+        );
+    }
 
     #[test]
     fn admin_mints_to_own_account() {
