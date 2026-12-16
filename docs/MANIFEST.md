@@ -31,12 +31,10 @@ Done:
 
 Planned:
 
-1. **Domains**: groups of accounts and assets.
-2. **Assets**: more than one asset type, with burn.
-3. **Roles and permissions**: more roles than admin.
-4. **Consensus**: approved peers agree on the next block.
-5. **Queries**: read the state of the chain.
-6. **Peer networking** — Peers maintain gRPC connections and exchange newly committed blocks while running.
+1. **Roles and permissions**: more roles than admin.
+2. **Consensus**: approved peers agree on the next block.
+3. **Queries**: read the state of the chain.
+4. **Peer networking** — Peers maintain gRPC connections and exchange newly committed blocks while running.
 
 ## Principles
 
