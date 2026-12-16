@@ -1,1 +1,16 @@
-/target
+# Cargo build output
+/target/
+
+# Local peer configuration and private keys
+/network/
+*.key
+.env
+.env.*
+!.env.example
+
+# CLI output from the walkthrough in docs/cli.md
+/*.bin
+
+# Python test cache and macOS metadata
+__pycache__/
+.DS_Store
