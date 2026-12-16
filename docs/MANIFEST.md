@@ -27,6 +27,7 @@ Done:
 5. **Governance proposals**: changes to admins, peers, or money, approved by a majority of admins. See [governance.md](governance.md).
 6. **Blocks**: a list of transactions or one proposal, linked by hashes.
 7. **Genesis**: the first element of the chain. It is not a block. It sets the first admins and peers. See [genesis.md](genesis.md).
+8. **Peer bootstrap** — At startup, a peer can download blocks from another peer over gRPC and validate them locally. See [startup synchronization](transport.md#startup-synchronization).
 
 Planned:
 
@@ -35,7 +36,7 @@ Planned:
 3. **Roles and permissions**: more roles than admin.
 4. **Consensus**: approved peers agree on the next block.
 5. **Queries**: read the state of the chain.
-6. **Node and network**: peers send blocks to each other with gRPC. See [transport.md](transport.md).
+6. **Peer networking** — Peers maintain gRPC connections and exchange newly committed blocks while running.
 
 ## Principles
 
