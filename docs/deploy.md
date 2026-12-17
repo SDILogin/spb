@@ -3,6 +3,21 @@
 This file shows how to run one peer in Docker.
 The peer is the `transport` binary. See [transport.md](transport.md).
 
+## Peer isolation
+
+Run each peer in a separate container with its own private key and read-only
+`/config` directory. All peers use the same genesis file.
+
+The current peer keeps the ledger in memory. The example below needs no data volume.
+When peers use [persistent storage](storage.md), follow these rules.
+
+- Give each peer a dedicated writable Docker volume, separate from `/config`.
+  Only one container may use that volume at a time, including during restarts.
+- Keep unrelated files out of the storage directory. At startup, `Storage::new`
+  removes regular `.tmp` files from the storage directory and its `blocks/` subdirectory.
+- Initialize storage once per peer startup, before any writes. A second initialization
+  could delete a temporary file while the peer is writing it.
+
 ## Before you start
 
 Build the `spb` command-line tool:

@@ -28,6 +28,7 @@ Done:
 6. **Blocks**: a list of transactions or one proposal, linked by hashes.
 7. **Genesis**: the first element of the chain. It is not a block. It sets the first admins and peers. See [genesis.md](genesis.md).
 8. **Peer bootstrap** — At startup, a peer can download blocks from another peer over gRPC and validate them locally. See [startup synchronization](transport.md#startup-synchronization).
+9. **File storage** — The [storage crate](storage.md) saves and restores genesis and block bytes. The peer still runs in memory.
 
 Planned:
 

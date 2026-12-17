@@ -144,4 +144,4 @@ Use this hash as `previous_block_hash` of the next block.
 
 - Consensus: the steps that peers use to agree on the next block before they sign it.
 - A block time. The ledger cannot check a time without rules for peers.
-- Storage of blocks on disk.
+- Disk access. The separate [storage crate](storage.md) handles block files.
